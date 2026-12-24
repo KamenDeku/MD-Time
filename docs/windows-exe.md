@@ -15,7 +15,7 @@ cd frontend; npm ci; npm run build; cd ..
 python -m pip install -r backend/requirements-exe.txt
 python paquete/bajar_herramientas.py
 pyinstaller paquete/md-time.spec --distpath dist/app --workpath dist/trabajo --noconfirm
-& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=1.0.3 paquete\md-time.iss
+& "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DVersion=1.0.4 paquete\md-time.iss
 ```
 
 La versión sale de `backend/escritorio/__init__.py`.

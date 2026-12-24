@@ -372,4 +372,23 @@
       flex: 1 1 100%;
     }
   }
+
+  /* Escritorio: modo, cuenta y botones en una sola fila (la nota debajo), para que la
+     lista de arriba tenga más alto. */
+  @media (min-width: 1181px) {
+    /* Los botones se reparten en dos filas antes que aplastar el estado de la descarga. */
+    .dock-inner {
+      padding-block: 0.5rem;
+      grid-template-columns: minmax(0, max-content) minmax(15rem, 1fr);
+    }
+
+    .pick {
+      max-width: none;
+      gap: 0.35rem 1rem;
+    }
+
+    .count {
+      min-width: 6.5rem;
+    }
+  }
 </style>

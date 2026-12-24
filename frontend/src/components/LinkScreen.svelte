@@ -227,12 +227,14 @@
     );
   });
   let named = $derived(targets.filter((target) => applied[target.key]).length);
+  // Los no disponibles (privados, borrados) no se pueden descargar: no se muestran.
+  let hiddenCount = $derived(loaded - availableEntries.length);
   let listed = $derived(
     playlist && renameState !== 'idle'
-      ? [...playlist.entries].sort(
+      ? [...availableEntries].sort(
           (a, b) => (ranks.get(a.index) ?? 2) - (ranks.get(b.index) ?? 2) || a.index - b.index,
         )
-      : (playlist?.entries ?? []),
+      : availableEntries,
   );
   const flagged = (key: number): boolean =>
     renameState === 'review' && (proposals[key]?.status === 'revisar' || repeated.has(key));
@@ -456,6 +458,77 @@
     }
   }
 
+  /**
+   * Guarda dónde está la primera fila visible para mantenerla ahí mientras llegan bloques. En
+   * escritorio la lista se desplaza dentro de su caja y filas de arriba aún sin pintar
+   * (`content-visibility`) cambian de alto al pintarse sin que Firefox compense el scroll.
+   * `restore` la devuelve a su sitio en cada cuadro, antes de pintarlo, durante un segundo;
+   * `done` suelta todo un segundo después. Si la persona desplaza o toca algo, deja de corregir.
+   */
+  function keepPlace(): { restore: () => void; done: () => void } {
+    const none = { restore: () => {}, done: () => {} };
+    const list = document.querySelector<HTMLElement>('.entries');
+    if (!list) {
+      return none;
+    }
+    const scroller = ['auto', 'scroll'].includes(getComputedStyle(list).overflowY) ? list : null;
+    const viewTop = scroller ? scroller.getBoundingClientRect().top : 0;
+    const anchor = [...list.children].find((row) => row.getBoundingClientRect().bottom > viewTop);
+    if (!anchor) {
+      return none;
+    }
+    const top = anchor.getBoundingClientRect().top;
+    const fix = () => {
+      const shift = anchor.getBoundingClientRect().top - top;
+      if (anchor.isConnected && Math.abs(shift) > 1) {
+        if (scroller) {
+          scroller.scrollTop += shift;
+        } else {
+          window.scrollBy(0, shift);
+        }
+      }
+    };
+    const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+    let frame = 0;
+    let timer = 0;
+    let moved = false;
+    const release = () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+      for (const type of inputs) {
+        window.removeEventListener(type, giveUp, true);
+      }
+    };
+    function giveUp(): void {
+      moved = true;
+      release();
+    }
+    for (const type of inputs) {
+      window.addEventListener(type, giveUp, { capture: true, passive: true });
+    }
+    return {
+      restore: () => {
+        if (moved) {
+          return;
+        }
+        cancelAnimationFrame(frame);
+        const until = performance.now() + 1000;
+        const step = () => {
+          fix();
+          if (performance.now() < until) {
+            frame = requestAnimationFrame(step);
+          }
+        };
+        step();
+      },
+      done: () => {
+        if (!moved) {
+          timer = window.setTimeout(release, 1000);
+        }
+      },
+    };
+  }
+
   function mergeBlock(data: PlaylistPreview): void {
     const current = playlist;
     if (!current) {
@@ -499,6 +572,8 @@
     const fromButton = active !== null && active.closest('.more:not(.more-top)') !== null;
     const fromTop = active !== null && active.closest('.more-top') !== null;
     const before = playlist.entries.length;
+    // Se guarda antes de tocar nada: mostrar «Cargando…» ya puede mover la lista.
+    const place = keepPlace();
     stopLoadAll = false;
     cancelled = false;
     loadingMore = !all;
@@ -508,6 +583,7 @@
         if ((await fetchNextBlock()) !== 'ok') {
           break;
         }
+        void tick().then(place.restore);
         if (!all) {
           break;
         }
@@ -515,6 +591,7 @@
     } finally {
       loadingMore = false;
       loadingAll = false;
+      place.done();
     }
     retryAll = all && moreError !== null;
     // Quien navega con el teclado sigue por la primera fila nueva, no por el final.
@@ -1028,7 +1105,7 @@
           />
           <div class="loaded-row">
             <p class="muted">
-              {loaded} elementos cargados{#if listTotal !== null && listTotal > loaded}{' '}de {listTotal}{/if}
+              {loaded} elementos cargados{#if listTotal !== null && listTotal > loaded}{' '}de {listTotal}{/if}{#if hiddenCount > 0}{' '}· {hiddenCount} no disponible{hiddenCount === 1 ? '' : 's'} oculto{hiddenCount === 1 ? '' : 's'}{/if}
             </p>
             {#if showMore}
               {@render moreControls(true)}
@@ -1045,6 +1122,7 @@
             class="btn btn-small"
             type="button"
             onclick={() => setAll(true)}
+            use:tip={hasMore || (listTotal !== null && listTotal > loaded) ? `Solo las ${loaded} cargadas` : 'Marca todas las de la lista'}
             aria-describedby={hasMore ? 'mark-scope' : undefined}
             disabled={availableEntries.length === 0}
           >
@@ -1064,13 +1142,15 @@
       <ul class="entries scroll-y" data-scroll-main>
         {#each listed as entry (entry.index)}
           {@const thumb = safeHttpUrl(entry.thumbnail)}
-          <li class:unavailable={!entry.available} class:flag={Boolean(selection[entry.index]) && flagged(entry.index)}>
+          <li
+            class:flag={Boolean(selection[entry.index]) && flagged(entry.index)}
+            class:naming={renameState !== 'idle' && proposals[entry.index] !== undefined}
+          >
             <label class="check entry-check">
               <input
                 type="checkbox"
                 checked={Boolean(selection[entry.index])}
                 data-index={entry.index}
-                disabled={!entry.available}
                 onchange={() => toggleEntry(entry)}
                 aria-label={`Elegir ${entry.title}`}
               />
@@ -1092,9 +1172,7 @@
                 <span class="entry-title">{entry.title}</span>
                 <span class="entry-meta muted">
                   {formatDuration(entry.duration)}
-                  {#if !entry.available}
-                    · No disponible
-                  {:else if entry.existing[mode]}
+                  {#if entry.existing[mode]}
                     · Ya en biblioteca
                   {/if}
                 </span>
@@ -1266,7 +1344,7 @@
 
   .preview {
     display: grid;
-    grid-template-columns: minmax(140px, 220px) minmax(0, 1fr) auto;
+    grid-template-columns: minmax(8.75rem, 13.75rem) minmax(0, 1fr) auto;
     gap: 1.1rem;
     padding: 1rem;
     align-items: center;
@@ -1422,7 +1500,7 @@
       width: 100%;
     }
 
-    .more-top .more-buttons .btn {
+    .playlist .more-buttons .btn {
       flex: 1 1 0;
       min-width: 0;
       white-space: normal;
@@ -1469,17 +1547,19 @@
     contain-intrinsic-size: auto 5.6rem;
   }
 
+  /* Con el cuadro de nombre la fila mide casi el doble: con la reserva normal, las filas aún
+     sin pintar crecerían al aparecer y la lista saltaría (p. ej. al «Cargar más»). */
+  .entries li.naming {
+    contain-intrinsic-size: auto 11.1rem;
+  }
+
   .entries li:first-child {
     border-top: 0;
   }
 
-  .entries li.unavailable {
-    color: var(--text-faint);
-  }
-
   .entry-check {
     display: grid;
-    grid-template-columns: 1.05rem 2.1rem 96px minmax(0, 1fr) auto;
+    grid-template-columns: 1.05rem 2.1rem 6rem minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.6rem;
     width: 100%;
@@ -1498,8 +1578,8 @@
   }
 
   .entry-thumb {
-    width: 96px;
-    height: 54px;
+    width: 6rem;
+    height: 3.375rem;
     background: var(--bg-raised);
   }
 
@@ -1594,10 +1674,207 @@
       flex: none;
     }
 
-    /* Mínimo de ~2 filas: si arriba hay mucho, la página recupera su scroll antes que aplastar la lista. */
+    /* Mínimo de ~1 fila: si ni eso cabe (ventana muy baja), la página recupera su scroll. */
     .entries {
       flex: 1 1 0;
-      min-height: 11rem;
+      min-height: 5.5rem;
+    }
+
+    /* Cabecera de la lista en una sola franja: título y canal a la izquierda, botones a la
+       derecha; así cabe la lista bajo el link y los accesos rápidos en un portátil. */
+    .playlist-head {
+      align-items: center;
+      padding: 0.7rem 1.25rem;
+      gap: 0.4rem 1rem;
+    }
+
+    .playlist-head {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+    }
+
+    /* Fila 1: título, canal y «Marcar todo»; fila 2: lo cargado y «Cargar más». */
+    .playlist-title-block {
+      display: contents;
+    }
+
+    .playlist-head > .actions {
+      grid-column: 3;
+      grid-row: 1;
+    }
+
+    .loaded-row {
+      grid-column: 1 / -1;
+      grid-row: 2;
+    }
+
+    .playlist-title-block h2 {
+      font-size: var(--fs-lg);
+    }
+
+    /* El alcance de «Marcar todo» va en su tooltip; aquí queda para lectores de pantalla. */
+    .scope {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    /* Arriba, los botones de «Cargar más» en tamaño pequeño, junto al «cargados». */
+    .playlist .more-buttons .btn {
+      min-height: 2rem;
+      padding: 0.2rem 0.7rem;
+      font-size: var(--fs-xs);
+    }
+
+    .more-top {
+      flex: 0 1 auto;
+    }
+
+    /* Abajo, «Cargar más» en una franja baja. */
+    .playlist .more:not(.more-top) {
+      padding: 0.45rem 1.25rem;
+    }
+
+    /* Tarjetas de arriba más ceñidas. */
+    .link-form,
+    .quick-links {
+      padding: 0.9rem 1.15rem;
+      gap: 0.5rem;
+    }
+
+    .quick-links {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .quick-links-head {
+      flex-wrap: nowrap;
+      align-items: center;
+    }
+
+    .quick-links-head h2 {
+      white-space: nowrap;
+    }
+
+    .save-link {
+      min-width: 0;
+    }
+
+    .save-link .input {
+      width: auto;
+      min-width: 5rem;
+      flex: 0 1 10rem;
+    }
+
+    .save-link .btn {
+      flex: none;
+    }
+
+    .link-form {
+      align-content: center;
+    }
+
+    .link-form .hint,
+    .quick-links-head p {
+      display: none;
+    }
+
+    .screen.fit > .screen-head {
+      max-width: none;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      column-gap: 1.25rem;
+    }
+  
+    /* Más filas a la vista: arriba todo más ceñido y cada fila en una línea baja. */
+    .screen.fit > .screen-head {
+      gap: 0 1rem;
+    }
+
+    .screen.fit > .screen-head h1 {
+      font-size: 2rem;
+    }
+
+    .link-form,
+    .quick-links {
+      padding: 0.6rem 1rem;
+    }
+
+    /* La etiqueta del campo queda para lectores de pantalla; se ve el ejemplo del campo. */
+    .link-form label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+
+    .playlist-head {
+      padding: 0.5rem 1.25rem;
+      gap: 0.25rem 1rem;
+    }
+
+    .playlist .more:not(.more-top) {
+      padding: 0.3rem 1.25rem;
+    }
+
+    .entry-check {
+      grid-template-columns: 1.05rem 2.1rem 4.5rem minmax(0, 1fr) 12rem;
+      padding-block: 0.35rem;
+    }
+
+    .entry-thumb {
+      width: 4.5rem;
+      height: 2.53rem;
+    }
+
+    /* El canal, en una línea a la derecha (avatar pequeño y nombre), no en columna. */
+    .entry-check :global(.channel.stacked) {
+      flex-direction: row;
+      width: auto;
+      gap: 0.5rem;
+      text-align: left;
+    }
+
+    .entry-check :global(.channel.stacked .avatar) {
+      width: 1.75rem;
+      height: 1.75rem;
+      font-size: var(--fs-xs);
+      line-height: 1;
+    }
+
+    .entry-check :global(.channel.stacked .name) {
+      -webkit-line-clamp: 1;
+      line-clamp: 1;
+    }
+
+    .entries li {
+      contain-intrinsic-size: auto 3.65rem;
+    }
+
+    /* Poner nombres: el cuadro y su estado en una sola fila, bajo el título. */
+    .entries .rename {
+      grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+      align-items: center;
+      column-gap: 0.75rem;
+      padding-top: 0;
+      padding-bottom: 0.45rem;
+    }
+
+    .entries .rename .input {
+      padding-block: 0.3rem;
+    }
+
+    .entries .rename-meta {
+      max-width: 30rem;
+    }
+
+    .entries li.naming {
+      contain-intrinsic-size: auto 6.55rem;
     }
   }
 </style>

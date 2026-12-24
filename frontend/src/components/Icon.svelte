@@ -16,6 +16,8 @@
   viewBox="0 0 24 24"
   width={size}
   height={size}
+  style:width="{size / 16}rem"
+  style:height="{size / 16}rem"
   fill="currentColor"
   shape-rendering="crispEdges"
   aria-hidden="true"

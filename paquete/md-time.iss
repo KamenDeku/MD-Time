@@ -1,9 +1,9 @@
 ﻿; Instalador de MD-Time: por usuario, sin administrador. Inno Setup 6.
-;   ISCC /DVersion=1.0.3 paquete\md-time.iss     (antes: PyInstaller, ver docs/windows-exe.md)
+;   ISCC /DVersion=1.0.4 paquete\md-time.iss     (antes: PyInstaller, ver docs/windows-exe.md)
 ; Nunca toca la música ni la biblioteca.
 
 #ifndef Version
-  #define Version "1.0.3"
+  #define Version "1.0.4"
 #endif
 
 [Setup]

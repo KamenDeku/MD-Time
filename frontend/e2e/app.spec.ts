@@ -769,7 +769,8 @@ test('traduce errores de descarga, pliega el original y quita los no disponibles
 });
 
 test('muestra la barra de scroll y las rutas sin abrir ventanas', async ({ page }) => {
-  const id = `scroll-${uniqueId()}`;
+  // 30 canciones: con la lista compacta, 3 caben sin desplazar y no habría barra que mover.
+  const id = `scroll-${uniqueId()}-long30`;
   await analyze(page, `list=${id}`);
   const bar = page.locator('.scroll-progress > div');
   await expect.poll(() => bar.getAttribute('style')).toContain('scaleX(0)');
@@ -2808,7 +2809,8 @@ test('consola: una línea en reposo, se expande al analizar sin perder el foco y
   await expect(dock(page).getByRole('button', { name: 'Descargar' })).toBeVisible();
   // La consola no roba el foco: no queda dentro de ella.
   expect(await page.evaluate(() => document.activeElement?.closest('[aria-label="Descarga"]') ?? null)).toBeNull();
-  await expect.poll(async () => (await heights()).dock).toBeGreaterThan(100);
+  // Abierta es más alta que en reposo (en escritorio va en una fila: ~84 px; en móvil, más).
+  await expect.poll(async () => (await heights()).dock).toBeGreaterThan(70);
   await expect
     .poll(async () => {
       const now = await heights();

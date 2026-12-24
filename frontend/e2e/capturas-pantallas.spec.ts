@@ -65,7 +65,7 @@ for (const width of [360, 768, 1440]) {
     await shot(page, 'ajustes', width);
 
     await page.route('**/api/desktop', (route) =>
-      route.fulfill({ json: { desktop: true, version: '1.0.3', update_available: false } }),
+      route.fulfill({ json: { desktop: true, version: '1.0.4', update_available: false } }),
     );
     await page.goto('/');
     await nav(page, 'Ajustes').click();

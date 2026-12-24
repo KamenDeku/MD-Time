@@ -140,7 +140,7 @@ test.describe('tamaños', () => {
       await analyze(page, `long${unknown ? 'u' : ''}${size}`);
       const first = Math.min(size, 500);
       await expect(page.getByText(`${first} elementos cargados`)).toBeVisible();
-      await expect(rows(page)).toHaveCount(first);
+      await expect(rows(page)).toHaveCount(availableIn(1, first));
       if (size > 500) {
         await loadAll(page).click();
         await expect(status(page)).toHaveText(`Lista completa: ${size} canciones.`);
@@ -148,7 +148,7 @@ test.describe('tamaños', () => {
       } else {
         await expect(page.locator('.more')).toHaveCount(0);
       }
-      await expect(rows(page)).toHaveCount(size);
+      await expect(rows(page)).toHaveCount(availableIn(1, size));
       if (size > 0) {
         await expect(page.getByRole('checkbox', { name: `Elegir Pista ${size} long${unknown ? 'u' : ''}${size}` })).toBeAttached();
         await expect(dock(page)).toContainText(`${availableIn(1, size)} marcad`);
@@ -162,7 +162,7 @@ test.describe('tamaños', () => {
     await loadAll(page).click();
     await expect(status(page)).toContainText('Se alcanzó el máximo de 5000 canciones por lista');
     await expect(status(page)).toContainText('la lista tiene 5600');
-    await expect(rows(page)).toHaveCount(5000);
+    await expect(rows(page)).toHaveCount(availableIn(1, 5000));
     await expect(loadMore(page)).toHaveCount(0);
     await expect(loadAll(page)).toHaveCount(0);
   });
@@ -187,7 +187,7 @@ test('Cargar más: «500 de 1234», conserva selección, nombres y posición', a
   const rowTop = await page.getByRole('checkbox', { name: 'Elegir Pista 499 long1234' }).evaluate((el) => el.getBoundingClientRect().top);
   await loadMore(page).click();
   await expect(status(page)).toHaveText('1000 de 1234');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
 
   // La posición se conserva (el navegador puede ajustar unos píxeles al medir filas nuevas).
   void scrollBefore; // la posición de la fila (abajo) es lo que importa; la de la página varía con el alto del aviso
@@ -198,7 +198,8 @@ test('Cargar más: «500 de 1234», conserva selección, nombres y posición', a
   // El orden sigue siendo el de la lista: 1…1000, sin saltos.
   const names = await rows(page).evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   // (En revisión de nombres lo dudoso sube; lo nuevo entra siempre al final, en su orden.)
-  expect(names.slice(-500)).toEqual(Array.from({ length: 500 }, (_, k) => `Elegir Pista ${501 + k} long1234`));
+  const shown = Array.from({ length: 500 }, (_, k) => 501 + k).filter(available);
+  expect(names.slice(-shown.length)).toEqual(shown.map((n) => `Elegir Pista ${n} long1234`));
   // Lo nuevo se marca como siempre (solo «Desmarcar todo» lo evita); el 3 sigue sin marca.
   await expect(dock(page)).toContainText(`${availableIn(1, 1000) - 1} marcados`);
   await expect(page.getByText('Marcar todo: solo las 1000 cargadas (la lista tiene 1234).')).toBeVisible();
@@ -209,7 +210,7 @@ test('si el usuario quitó todas las marcas, lo cargado después llega sin marca
   await page.getByRole('button', { name: 'Desmarcar todo' }).click();
   await expect(dock(page)).toContainText('0 marcados');
   await loadMore(page).click();
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   await expect(dock(page)).toContainText('0 marcados');
   await page.getByRole('button', { name: 'Marcar todo', exact: true }).click();
   await expect(dock(page)).toContainText(`${availableIn(1, 1000)} marcados`);
@@ -237,7 +238,7 @@ test('un error en un bloque conserva lo cargado y se reintenta', async ({ page }
   const alert = page.locator('.more').getByRole('alert');
   await expect(alert).toContainText('No se pudo cargar desde la canción 501: YouTube no respondió.');
   await expect(alert).toContainText('Lo ya cargado sigue aquí.');
-  await expect(rows(page)).toHaveCount(500);
+  await expect(rows(page)).toHaveCount(availableIn(1, 500));
   await expect(retryBtn(page)).toBeVisible();
   await retryBtn(page).click();
   await expect(status(page)).toHaveText('1000 de 1234');
@@ -252,10 +253,10 @@ test('Cargar todas con error a mitad: se queda lo cargado y reanuda donde falló
   await analyze(page, 'long2600');
   await loadAll(page).click();
   await expect(page.locator('.more').getByRole('alert')).toContainText('desde la canción 1501');
-  await expect(rows(page)).toHaveCount(1500);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1500));
   await retryBtn(page).click();
   await expect(status(page)).toHaveText('Lista completa: 2600 canciones.');
-  await expect(rows(page)).toHaveCount(2600);
+  await expect(rows(page)).toHaveCount(availableIn(1, 2600));
   expect(seen).toEqual([501, 1001, 1501, 1501, 2001, 2501]);
 });
 
@@ -271,7 +272,7 @@ test('Cargar todas muestra el progreso y Cancelar deja lo ya cargado', async ({ 
   await analyze(page, 'long2600');
   await loadAll(page).click();
   await expect(status(page)).toHaveText('Cargando todas… 1000 de 2600');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   await expect(loadMore(page)).toHaveCount(0);
   await cancelBtn(page).click();
   await expect(status(page)).toHaveText('1000 de 2600');
@@ -279,7 +280,7 @@ test('Cargar todas muestra el progreso y Cancelar deja lo ya cargado', async ({ 
   await expect(loadMore(page)).toBeVisible();
   second.open(); // la respuesta que llega tarde ya no cuenta
   await page.waitForLoadState('networkidle');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   expect(seen).toEqual([501, 1001]);
   // Y se puede seguir desde donde se quedó.
   await loadMore(page).click();
@@ -327,14 +328,14 @@ test('los repetidos entre bloques (la lista cambió) no se duplican', async ({ p
   const names = await rows(page).evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
   expect(new Set(names).size).toBe(names.length);
   await loadMore(page).click();
-  await expect(rows(page)).toHaveCount(1232);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1232));
 });
 
 test('con el teclado: Cargar más y el foco sigue en la primera fila nueva', async ({ page }) => {
   await analyze(page, 'long1234');
   await loadMore(page).focus();
   await page.keyboard.press('Enter');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   await expect(page.locator('input[data-index="501"]')).toBeFocused();
   await expect(page.getByRole('checkbox', { name: 'Elegir Pista 501 long1234' })).toBeFocused();
   // «Cargar todas» también se alcanza con Tab desde el botón.
@@ -373,7 +374,7 @@ test('descargar más de 500 avisa y crea los trabajos en orden', async ({ page }
   const sent = await mockDownloads(page, async () => 'ok');
   await analyze(page, 'long1234');
   await loadAll(page).click();
-  await expect(rows(page)).toHaveCount(1234);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1234));
   const marked = availableIn(1, 1234);
   await expect(dock(page)).toContainText(`${marked} marcados`);
   await expect(dock(page)).toContainText(
@@ -409,7 +410,7 @@ test('si un trabajo falla dice cuáles se crearon y reintenta solo lo que falta'
   });
   await analyze(page, 'long1234');
   await loadAll(page).click();
-  await expect(rows(page)).toHaveCount(1234);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1234));
   const marked = availableIn(1, 1234);
   await dock(page).getByRole('button', { name: 'Descargar' }).click();
   const alert = dock(page).getByRole('alert');
@@ -440,7 +441,7 @@ test('doble clic en Descargar no envía dos veces', async ({ page }) => {
   });
   await analyze(page, 'long1234');
   await loadAll(page).click();
-  await expect(rows(page)).toHaveCount(1234);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1234));
   await dock(page).getByRole('button', { name: 'Descargar' }).dblclick();
   release.open();
   await expect.poll(() => sent.length).toBe(3);
@@ -475,7 +476,7 @@ test('descartar lo pendiente deja el envío en blanco', async ({ page }) => {
   const sent = await mockDownloads(page, async (call) => (call === 2 ? 'fail' : 'ok'));
   await analyze(page, 'long1234');
   await loadAll(page).click();
-  await expect(rows(page)).toHaveCount(1234);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1234));
   await dock(page).getByRole('button', { name: 'Descargar' }).click();
   await dock(page).getByRole('button', { name: 'Descartar lo pendiente' }).click();
   await expect(dock(page).getByRole('button', { name: 'Descargar', exact: true })).toBeEnabled();
@@ -488,14 +489,14 @@ test('analizar otro link no pierde ni mezcla una descarga a medias', async ({ pa
   const sent = await mockDownloads(page, async (call) => (call === 2 ? 'fail' : 'ok'));
   await analyze(page, 'long1234');
   await loadAll(page).click();
-  await expect(rows(page)).toHaveCount(1234);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1234));
   const marked = availableIn(1, 1234);
   await dock(page).getByRole('button', { name: 'Descargar' }).click();
   await expect(dock(page).getByRole('alert')).toContainText('Faltan los 2 y 3');
   // Sin recargar la página: se analiza otro link en la misma pantalla.
   await page.getByLabel('Link del video o de la lista').fill('https://www.youtube.com/watch?list=long500');
   await page.getByRole('button', { name: 'Analizar', exact: true }).click();
-  await expect(rows(page)).toHaveCount(500);
+  await expect(rows(page)).toHaveCount(availableIn(1, 500));
   await expect(dock(page).getByRole('alert')).toContainText('Quedan 2 trabajos sin crear de la descarga anterior.');
   const retry = dock(page).getByRole('button', { name: 'Reintentar lo que falta (2)' });
   await expect(retry).toBeEnabled();
@@ -524,7 +525,7 @@ test('servidor real: 515 marcados crean dos trabajos de 500 y 15', async ({ page
   try {
     await analyze(page, 'unavaillong520');
     await loadAll(page).click().catch(() => {}); // 520 > 500: hay un segundo bloque
-    await expect(rows(page)).toHaveCount(520);
+    await expect(rows(page)).toHaveCount(availableIn(1, 520));
     const marked = availableIn(1, 520);
     expect(marked).toBe(515);
     await dock(page).getByRole('button', { name: 'Descargar' }).click();
@@ -556,11 +557,11 @@ test('5000 filas: carga, marca y se desplaza con fluidez y pide avatares solo de
     if (request.url().endsWith('/api/channels/avatar')) avatars.push(request.url());
   });
   await analyze(page, 'long5000');
-  await expect(rows(page)).toHaveCount(500);
+  await expect(rows(page)).toHaveCount(availableIn(1, 500));
   const t0 = Date.now();
   await loadAll(page).click();
   await expect(status(page)).toHaveText('Lista completa: 5000 canciones.', { timeout: PRUEBA_LARGA / 2 });
-  await expect(rows(page)).toHaveCount(5000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 5000));
   const loadMs = Date.now() - t0;
 
   // Se mide dentro de la página (clic → dos cuadros pintados): lo que el usuario nota, sin
@@ -679,7 +680,7 @@ test('arriba: «Cargar más canciones» carga sin mover el scroll ni el foco al 
   const scrollBefore = await page.evaluate(() => window.scrollY);
   await topLoadMore(page).focus();
   await page.keyboard.press('Enter');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   await expect(page.getByText('1000 elementos cargados de 1234')).toBeVisible();
   await expect(topStatus(page)).toHaveCount(0);
   await expect(status(page)).toHaveText('1000 de 1234');
@@ -703,7 +704,7 @@ test('arriba: «Cargar todas» muestra el estado y deja la lista completa', asyn
   await expect(topLoadMore(page)).toHaveCount(0);
   second.open();
   await expect(status(page)).toHaveText('Lista completa: 2600 canciones.');
-  await expect(rows(page)).toHaveCount(2600);
+  await expect(rows(page)).toHaveCount(availableIn(1, 2600));
   await expect(topLoadAll(page)).toHaveCount(0);
   await expect(topStatus(page)).toHaveCount(0);
 });
@@ -720,11 +721,11 @@ test('arriba: Cancelar deja lo cargado y se puede seguir', async ({ page }) => {
   await expect(topStatus(page)).toHaveText('Cargando todas… 1000 de 2600');
   await topCancel(page).click();
   await expect(topStatus(page)).toHaveText('1000 de 2600');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   await expect(topLoadMore(page)).toBeVisible();
   second.open();
   await page.waitForLoadState('networkidle');
-  await expect(rows(page)).toHaveCount(1000);
+  await expect(rows(page)).toHaveCount(availableIn(1, 1000));
   expect(seen).toEqual([501, 1001]);
   await topLoadMore(page).click();
   await expect(status(page)).toHaveText('1500 de 2600');
@@ -745,7 +746,7 @@ test('arriba: el error se ve sin desplazarse y «Reintentar» continúa', async 
   await expect(topError).toContainText('No se pudo cargar desde la canción 501: YouTube no respondió.');
   await expect(topError).toBeInViewport();
   await expect(topRetry(page)).toBeInViewport();
-  await expect(rows(page)).toHaveCount(500);
+  await expect(rows(page)).toHaveCount(availableIn(1, 500));
   await topRetry(page).click();
   await expect(status(page)).toHaveText('1000 de 1234');
   await expect(topError).toHaveCount(0);
@@ -812,7 +813,7 @@ test('link /playlist?list= sin preguntar: primer análisis con playlist:false y 
   await page.getByRole('button', { name: 'Analizar', exact: true }).click();
   await expect(status(page)).toHaveText('500 de 584');
   await loadMore(page).click();
-  await expect(rows(page)).toHaveCount(584);
+  await expect(rows(page)).toHaveCount(availableIn(1, 584));
   await expect(status(page)).toHaveText('Lista completa: 584 canciones.');
   expect(bodies[0]).toMatchObject({ playlist: false });
   expect(bodies[1]).toMatchObject({ playlist: true, start: 501 });

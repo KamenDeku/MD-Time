@@ -942,6 +942,20 @@ button {
   }
 }
 
+/* TV y monitores muy grandes: toda la interfaz crece con la pantalla (letra, iconos,
+   miniaturas y columna están en rem), para que se lea desde el sofá igual que en un
+   portátil. A 1920 px vale 16 px; a 3840 px (4K sin zoom), 32 px. Se limita también por el
+   alto, para que un monitor ultra ancho no agrande tanto que no quepa nada. */
+@media (min-width: 1921px) {
+  html {
+    font-size: max(16px, min(100vw / 120, 100vh / 67.5));
+  }
+
+  :root {
+    --shell-w: 97.5rem;
+  }
+}
+
 .screen-head p,
 .banner,
 .empty p {
