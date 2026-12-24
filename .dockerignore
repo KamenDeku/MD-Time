@@ -1,0 +1,11 @@
+**/node_modules
+**/.venv
+**/__pycache__
+frontend/dist
+data
+music-local
+.env
+.git
+**/*cookies*.txt
+*cookies*.txt
+.env.*

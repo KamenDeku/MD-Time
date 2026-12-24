@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#08070c" />
+    <title>MD-Time: servidor apagado</title>
+    <style>
+      :root { color-scheme: dark; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-content: center;
+        padding: 1.5rem;
+        background: #08070c;
+        color: #ffffff;
+        font: 1rem/1.55 'Segoe UI', system-ui, sans-serif;
+      }
+      main { max-width: 32rem; }
+      h1 { font-size: 1.5rem; line-height: 1.2; }
+      p { color: #cbc5da; }
+      code { color: #ffffff; background: #221d30; padding: 0.1rem 0.4rem; border-radius: 4px; }
+      [hidden] { display: none !important; }
+      button {
+        font: inherit;
+        font-weight: 700;
+        min-height: 2.75rem;
+        padding: 0 1.5rem;
+        border: 0;
+        border-radius: 6px;
+        background: #ff3d97;
+        color: #14000a;
+        cursor: pointer;
+      }
+      button:focus-visible { outline: 3px solid #ffffff; outline-offset: 2px; }
+      /* Encender (solo Windows): botón de máquina recreativa, como los de la app. */
+      #windows { display: grid; gap: 1rem; justify-items: start; }
+      #windows h1 { font-family: Bahnschrift, 'Arial Narrow', 'Segoe UI', system-ui, sans-serif; font-size: 2rem; }
+      #encender {
+        display: inline-grid;
+        place-items: center;
+        gap: 0.35rem;
+        min-width: 8.5rem;
+        min-height: 8.5rem;
+        padding: 1rem 1.25rem;
+        border: 2px solid #ff3d97;
+        border-radius: 0;
+        background: #ff3d97;
+        box-shadow: 0 6px 0 #a3125a;
+      }
+      #encender:hover:not(:disabled) { background: #ff7ab8; border-color: #ff7ab8; }
+      #encender:active:not(:disabled) { transform: translateY(4px); box-shadow: 0 2px 0 #a3125a; }
+      #encender:disabled { background: #221d30; border-color: #6f6685; color: #cbc5da; box-shadow: none; cursor: progress; }
+      #encender svg { width: 4rem; height: 4rem; display: block; }
+      #encender.encendiendo svg { animation: latido 1.2s steps(2, jump-none) infinite; }
+      @keyframes latido { 50% { opacity: 0.35; } }
+      #estado { margin: 0; min-height: 1.55em; color: #ffffff; font-weight: 700; }
+      #ayuda { margin: 0; padding: 0.6rem 0.8rem; border-left: 4px solid #ffe45c; background: #2b260e; color: #ffffff; }
+      form { margin: 1.25rem 0 0; }
+      @media (prefers-reduced-motion: reduce) {
+        #encender.encendiendo svg { animation: none; }
+        #encender:active:not(:disabled) { transform: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <!-- Lo que se ve en Linux, macOS y WSL, y siempre sin el script. -->
+      <div id="otros">
+        <h1>El servidor de MD-Time está apagado</h1>
+        <p>Arráncalo desde la carpeta del proyecto y vuelve a intentarlo.</p>
+        <p>Linux o WSL: <code>./start.sh</code></p>
+        <p>Windows (PowerShell): <code>.\start.ps1</code></p>
+        <p>Con Docker: <code>docker compose up -d</code></p>
+        <p>¿Aún no lo instalaste? En Windows, abre <code>Instalar.cmd</code> en la carpeta de MD-Time.</p>
+      </div>
+
+      <!-- La app de Windows (.exe): lo muestra offline.js. -->
+      <div id="escritorio" hidden>
+        <h1>MD-Time está cerrado</h1>
+        <p>Ábrelo con el icono de MD-Time y pulsa «Reintentar».</p>
+      </div>
+
+      <!-- Solo Windows: lo muestra offline.js. -->
+      <section id="windows" hidden aria-labelledby="titulo">
+        <h1 id="titulo">MD-Time está apagado</h1>
+        <p>Pulsa el botón para encenderlo. Se abrirá Docker si hace falta y esta página entrará sola.</p>
+        <button id="encender" type="button" aria-label="Encender MD-Time">
+          <svg viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges" aria-hidden="true" focusable="false">
+            <path d="M7 1h2v1h-2zM7 2h2v1h-2zM2 3h2v1h-2zM7 3h2v1h-2zM12 3h2v1h-2zM1 4h3v1h-3zM7 4h2v1h-2zM12 4h3v1h-3zM1 5h2v1h-2zM7 5h2v1h-2zM13 5h2v1h-2zM1 6h2v1h-2zM7 6h2v1h-2zM13 6h2v1h-2zM1 7h2v1h-2zM7 7h2v1h-2zM13 7h2v1h-2zM1 8h2v1h-2zM13 8h2v1h-2zM1 9h2v1h-2zM13 9h2v1h-2zM1 10h3v1h-3zM12 10h3v1h-3zM2 11h3v1h-3zM11 11h3v1h-3zM3 12h3v1h-3zM10 12h3v1h-3zM4 13h8v1h-8zM5 14h6v1h-6z" />
+          </svg>
+          <span>Encender</span>
+        </button>
+        <p>¿Aún no lo instalaste? Abre <code>Instalar.cmd</code> en la carpeta de MD-Time.</p>
+        <p id="estado" role="status" aria-live="polite"></p>
+        <p id="ayuda" role="status" aria-live="polite" hidden></p>
+      </section>
+
+      <!-- Sin scripts: enviar el formulario vuelve a pedir esta misma dirección. -->
+      <form><button>Reintentar</button></form>
+    </main>
+    <script src="/offline.js"></script>
+  </body>
+</html>

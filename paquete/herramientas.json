@@ -1,0 +1,22 @@
+{
+  "herramientas": [
+    {
+      "nombre": "ffmpeg",
+      "version": "9.1",
+      "url": "https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip",
+      "sha256": "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd",
+      "extraer": ["ffmpeg.exe", "ffprobe.exe"],
+      "licencias": ["LICENSE", "README.txt"],
+      "fuente": "https://github.com/FFmpeg/FFmpeg/tree/n9.1 (GPL v3; detalles de la compilación en ffmpeg-README.txt)"
+    },
+    {
+      "nombre": "node",
+      "version": "22.24.0",
+      "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip",
+      "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366",
+      "extraer": ["node.exe"],
+      "licencias": ["LICENSE"],
+      "fuente": "https://github.com/nodejs/node/tree/v22.24.0 (MIT y licencias de terceros)"
+    }
+  ]
+}

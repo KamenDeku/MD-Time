@@ -1,0 +1,15 @@
+# Overlay opcional para usar cookies de YouTube con Docker:
+#   docker compose -f compose.yaml -f compose.cookies.yaml up -d --build
+# MUSICA_COOKIES (en .env) es la ruta del cookies.txt en tu equipo; dentro del contenedor va de solo lectura.
+services:
+  app:
+    volumes:
+      - type: bind
+        source: "${MUSICA_COOKIES:?Define MUSICA_COOKIES en .env}"
+        target: /run/secrets/youtube-cookies.txt
+        read_only: true
+        bind:
+          create_host_path: false
+    environment:
+      MUSICA_COOKIES: /run/secrets/youtube-cookies.txt
+      MUSICA_COOKIES_MODE: "${MUSICA_COOKIES_MODE:-fallback}"

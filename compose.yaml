@@ -1,0 +1,42 @@
+# Nombre fijo: los scripts buscan md-time-app-1 aunque el proyecto esté en una carpeta con otro nombre (un ZIP).
+# En un worktree o en pruebas usa siempre "docker compose -p <otro-nombre>" para no reemplazar la app real.
+name: md-time
+services:
+  app:
+    build: .
+    ports:
+      # Solo este equipo; no quitar el 127.0.0.1. El puerto de dentro (8765) no cambia; el de fuera
+      # es 8780 o el que MD-Time.ps1 elija si está ocupado (otro programa puede usar el 8765 de Windows).
+      - "127.0.0.1:${MUSICA_PUERTO:-8780}:8765"
+    volumes:
+      # Forma larga con create_host_path: false: si la carpeta no existe (o Windows aún no la conectó a Docker),
+      # Docker falla en vez de crear una carpeta vacía de root que no es la tuya.
+      - type: bind
+        source: "${MUSICA_DIR:-./data}"
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind # tu música: se escribe al exportar (copias nuevas), al corregir nombres y al convertir a FLAC
+        source: "${MUSICA_LOCAL:-./music-local}"
+        target: /musica
+        bind:
+          create_host_path: false
+      # Cookies guardadas desde Ajustes. Volumen propio: fuera de tus datos y de tu música (no hay copias en la
+      # nube ni se mezcla con la biblioteca). "docker compose down" lo conserva; "down -v" lo borra.
+      - privado:/config
+    environment:
+      MUSICA_LOCAL: /musica # ruta dentro del contenedor; la de tu equipo va en .env
+      MUSICA_PRIVADO: /config/privado
+      # Solo informativas: Ajustes las muestra como texto; la app nunca las usa para abrir archivos.
+      MUSICA_DIR_ANFITRION: "${MUSICA_DIR:-./data}"
+      MUSICA_LOCAL_ANFITRION: "${MUSICA_LOCAL:-./music-local}"
+      MUSICA_PUERTO_PUBLICO: "${MUSICA_PUERTO:-8780}" # el navegador llega por este puerto (Origin permitido)
+    user: "${UID:-1000}:${GID:-1000}"
+    pids_limit: 512
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  privado:

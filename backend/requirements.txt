@@ -1,0 +1,6 @@
+# Dependencias directas fijadas. Instalar con: python -m pip install -r requirements.txt
+fastapi==0.168.0
+uvicorn==0.56.0
+yt-dlp[default]==2026.12.12
+pytest==9.2.0
+httpx==0.29.0

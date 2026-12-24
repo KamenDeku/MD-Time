@@ -1,0 +1,6 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Los workers de Orca arrancan con el agente por defecto y necesitan poder editar.
+  // Para coordinar: cambiar a sdd-coordinator con shift+tab.
+  "default_agent": "build"
+}

@@ -1,0 +1,25 @@
+{
+  "_nota": "Tabla común de lectura de .env para start.sh y start.ps1 (la usan scripts/probar-configurar.sh y windows/Carpetas.Pruebas.ps1). 'env' es el contenido del archivo; 'esperado' son las variables que quedan con valor (vacío = vacía o sin definir: Windows no distingue una variable vacía de una ausente); 'ausentes' son las que no deben existir; 'avisos' son los números de línea que se avisan (nunca su contenido). Sin UID/EUID/PPID: bash no deja cambiarlas y lo avisa, PowerShell sí; eso lo cubre una prueba propia de start.sh.",
+  "casos": [
+    { "nombre": "valor simple", "env": "MDT_A=1\n", "esperado": { "MDT_A": "1" }, "avisos": [] },
+    { "nombre": "export con un espacio", "env": "export MDT_A=1\n", "esperado": { "MDT_A": "1" }, "avisos": [] },
+    { "nombre": "export con varios espacios y tabulador", "env": "export \t  MDT_A=1\n", "esperado": { "MDT_A": "1" }, "avisos": [] },
+    { "nombre": "export con comillas simples y ruta con acento y espacio", "env": "export MDT_A='C:/Música/a b'\n", "esperado": { "MDT_A": "C:/Música/a b" }, "avisos": [] },
+    { "nombre": "comillas simples no interpretan nada ($, #, barras)", "env": "MDT_A='C:\\Users\\x $HOME #1'\n", "esperado": { "MDT_A": "C:\\Users\\x $HOME #1" }, "avisos": [] },
+    { "nombre": "comillas dobles: \\\" es una comilla y $$ un dólar", "env": "MDT_A=\"O'Brien \\\"q\\\" $$HOME\"\n", "esperado": { "MDT_A": "O'Brien \"q\" $HOME" }, "avisos": [] },
+    { "nombre": "BOM y saltos de Windows", "env": "\ufeffMDT_A='x y'\r\nexport MDT_B=2\r\n", "esperado": { "MDT_A": "x y", "MDT_B": "2" }, "avisos": [] },
+    { "nombre": "comentarios, líneas en blanco y sangría", "env": "# c\n\n   \n   MDT_A=4\n\t# otro\n", "esperado": { "MDT_A": "4" }, "avisos": [] },
+    { "nombre": "sin salto de línea final", "env": "MDT_A=1\nMDT_B=2", "esperado": { "MDT_A": "1", "MDT_B": "2" }, "avisos": [] },
+    { "nombre": "la última manda", "env": "MDT_A=1\nMDT_A=2\n", "esperado": { "MDT_A": "2" }, "avisos": [] },
+    { "nombre": "el valor puede llevar «=»", "env": "MDT_A=a=b=c\n", "esperado": { "MDT_A": "a=b=c" }, "avisos": [] },
+    { "nombre": "sin comillas se conserva todo, también «#» y los espacios", "env": "MDT_A=abc # no es comentario\nMDT_B=  x y  \n", "esperado": { "MDT_A": "abc # no es comentario", "MDT_B": "  x y  " }, "avisos": [] },
+    { "nombre": "valor vacío", "env": "MDT_A=\nMDT_B=1\n", "esperado": { "MDT_A": "", "MDT_B": "1" }, "avisos": [] },
+    { "nombre": "comillas sin cerrar o sueltas se dejan tal cual", "env": "MDT_A='abc\nMDT_B=\"\nMDT_C='\n", "esperado": { "MDT_A": "'abc", "MDT_B": "\"", "MDT_C": "'" }, "avisos": [] },
+    { "nombre": "nombre inválido: se avisa por número y las demás líneas se leen", "env": "MDT_A=1\nMALA CLAVE=SECRETO-1\nMDT_B=2\n1ABC=SECRETO-2\nMDT_C=3\n", "esperado": { "MDT_A": "1", "MDT_B": "2", "MDT_C": "3" }, "ausentes": ["MALA CLAVE", "1ABC"], "avisos": [2, 4] },
+    { "nombre": "guion o punto en el nombre, espacio antes del «=» o nombre vacío: aviso", "env": "MDT-X=SECRETO-1\nMDT.Y=SECRETO-2\nMDT_Z =SECRETO-3\n=SECRETO-4\nMDT_OK=1\n", "esperado": { "MDT_OK": "1" }, "ausentes": ["MDT-X", "MDT.Y", "MDT_Z"], "avisos": [1, 2, 3, 4] },
+    { "nombre": "línea sin «=»: aviso", "env": "sin_igual SECRETO-1\nMDT_A=1\n", "esperado": { "MDT_A": "1" }, "avisos": [1] },
+    { "nombre": "export con nombre inválido, vacío o sin nada: aviso", "env": "export 1X=SECRETO-1\nexport\nexport   \nexport =SECRETO-2\nexport MDT_A=1\n", "esperado": { "MDT_A": "1" }, "avisos": [1, 2, 3, 4] },
+    { "nombre": "BOM y aviso en la primera línea", "env": "\ufeffMALA CLAVE=SECRETO-1\nMDT_A=1\r\n", "esperado": { "MDT_A": "1" }, "avisos": [1] },
+    { "nombre": "un nombre que empieza por export no es export", "env": "exportMDT_A=1\nexport_B=2\n", "esperado": { "exportMDT_A": "1", "export_B": "2" }, "avisos": [] }
+  ]
+}

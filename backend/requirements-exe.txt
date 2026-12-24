@@ -1,0 +1,3 @@
+# Solo para construir el .exe de Windows. Solo se ejecuta en el flujo windows-exe.
+-r requirements.txt
+pyinstaller==6.22.3

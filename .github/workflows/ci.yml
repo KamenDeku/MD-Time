@@ -1,0 +1,192 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Pruebas y build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Instalar ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
+
+      - name: Instalar dependencias del backend
+        working-directory: backend
+        run: python -m pip install -r requirements.txt
+
+      - name: Pruebas del backend
+        working-directory: backend
+        run: python -m pytest
+
+      - name: Instalar dependencias del frontend
+        working-directory: frontend
+        run: npm ci
+
+      - name: Compilar frontend
+        working-directory: frontend
+        run: npm run build
+
+      - name: Scripts de instalación (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          bash -n start.sh
+          # Los .ps1 llevan BOM (Windows PowerShell 5.1 lee así los acentos) y Instalar.cmd solo ASCII.
+          for f in start.ps1 windows/*.ps1; do
+            [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' ')" = efbbbf ] || { echo "$f no lleva BOM"; exit 1; }
+          done
+          if LC_ALL=C grep -nP '[^\x00-\x7F]' Instalar.cmd; then echo "Instalar.cmd tiene caracteres que no son ASCII"; exit 1; fi
+          scripts/probar-configurar.sh
+
+      - name: Scripts de instalación (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $fallos = 0
+          $scripts = Get-ChildItem -Path . -Recurse -Filter *.ps1 -File | Where-Object { $_.FullName -notmatch '\\(node_modules|\.venv)\\' }
+          foreach ($s in $scripts) {
+            $errores = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($s.FullName, [ref]$null, [ref]$errores)
+            if ($errores.Count) {
+              foreach ($e in $errores) { Write-Host "$($s.FullName):$($e.Extent.StartLineNumber): $($e.Message)" }
+              $fallos++
+            } else { Write-Host "Sintaxis correcta: $($s.Name)" }
+          }
+          if ($fallos) { exit 1 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File windows\Carpetas.Pruebas.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  e2e:
+    name: Pruebas de navegador
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: python -m pip install -r backend/requirements.txt
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps firefox chromium
+        working-directory: frontend
+      - run: npm run e2e
+        working-directory: frontend
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-trazas
+          path: frontend/test-results/
+
+  audit:
+    name: Auditoría de dependencias
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+      - run: pip install pip-audit && pip-audit -r backend/requirements.txt
+      - run: npm audit --audit-level=high
+        working-directory: frontend
+
+  docker:
+    name: Imagen Docker
+    runs-on: ubuntu-latest
+    env:
+      # Proyecto propio: nunca el "md-time" real. Con -p / esta variable manda sobre el name: del compose.yaml.
+      COMPOSE_PROJECT_NAME: md-time-ci
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          mkdir data music-local
+          printf "UID=%s\nGID=%s\n" "$(id -u)" "$(id -g)" > .env
+          docker compose up -d --build
+      - name: Comprobar que responde y rechaza otro Host
+        run: |
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8780/api/health | tee health.json
+          if grep -q null health.json; then echo "falta una herramienta en la imagen"; exit 1; fi
+          curl -fsS http://127.0.0.1:8780/ > /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8780/api/health)" = 400
+          # El navegador llega por el 8780 publicado (el interno es 8765): ese Origin pasa; otro puerto y el interno no.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: http://127.0.0.1:8780' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8780/api/analyze)" = 422
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: http://127.0.0.1:8785' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8780/api/analyze)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: http://127.0.0.1:8765' -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:8780/api/analyze)" = 403
+      - name: Cookies guardadas desde Ajustes (volumen, permisos y recrear el contenedor)
+        run: |
+          # Cookies FALSAS: ni valores ni sesiones reales. El runner no es el usuario 1000 de la imagen.
+          printf '# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t4102444800\tSAPISID\tFALSOfalsoFALSO1234\n.google.com\tTRUE\t/\tTRUE\t4102444800\tSID\tAJENOajenoAJENO5678\n' > falsas.txt
+          api=http://127.0.0.1:8780/api
+          put() { curl -sS -X PUT -H 'Origin: http://127.0.0.1:8780' -H 'Content-Type: application/octet-stream' --data-binary @falsas.txt "$api/cookies"; }
+          del() { curl -sS -X DELETE -H 'Origin: http://127.0.0.1:8780' "$api/cookies"; }
+          state() { curl -fsS "$api/integrations"; }
+          # Subir: activas, desde la app, y se descartó la cookie de otro sitio.
+          put | tee salida.json; grep -q '"status":"active"' salida.json; grep -q '"source":"app"' salida.json; grep -q '"ignored":1' salida.json
+          # La respuesta nunca cita valores ni rutas.
+          if grep -E 'FALSOfalso|AJENOajeno|youtube-cookies|/config' salida.json; then echo 'la respuesta cita datos'; exit 1; fi
+          # Permisos y dueño reales dentro del contenedor: carpeta 0700, archivo 0600, del usuario del runner.
+          docker compose exec -T app stat -c '%a %u' /config/privado /config/privado/youtube-cookies.txt | tee permisos.txt
+          test "$(sed -n 1p permisos.txt)" = "700 $(id -u)"
+          test "$(sed -n 2p permisos.txt)" = "600 $(id -u)"
+          # Solo YouTube en disco.
+          docker compose exec -T app grep -q FALSOfalsoFALSO1234 /config/privado/youtube-cookies.txt
+          if docker compose exec -T app grep -qE 'AJENOajeno|google' /config/privado/youtube-cookies.txt; then echo 'quedó una cookie ajena'; exit 1; fi
+          # Sin Origin, 403.
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api/cookies")" = 403
+          # Recrear el contenedor: el volumen conserva las cookies.
+          docker compose up -d --force-recreate --no-build app
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$api/health" > /dev/null
+          state | tee salida.json; grep -q '"status":"active"' salida.json; grep -q '"source":"app"' salida.json
+          # Bajar sin -v también las conserva.
+          docker compose down
+          docker compose up -d --no-build
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors "$api/health" > /dev/null
+          state | grep -q '"status":"active"'
+          # Quitar: vuelve a «sin cookies» y el archivo desaparece.
+          del | tee salida.json; grep -q '"status":"unset"' salida.json
+          if docker compose exec -T app test -e /config/privado/youtube-cookies.txt; then echo 'el archivo sigue'; exit 1; fi
+      - if: failure()
+        run: docker compose logs
+      - if: always()
+        run: docker compose down -v

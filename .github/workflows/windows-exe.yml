@@ -1,0 +1,84 @@
+name: Instalador de Windows (.exe)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["exe-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  instalador:
+    name: Construir y probar el instalador
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements-exe.txt
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Compilar el frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Dependencias y pruebas del escritorio
+        working-directory: backend
+        shell: bash
+        run: |
+          python -m pip install -r requirements-exe.txt
+          python -m pytest -q tests/test_escritorio*.py
+
+      - name: Bajar ffmpeg y node (comprobando SHA-256)
+        run: python paquete/bajar_herramientas.py
+
+      - name: Empaquetar
+        run: pyinstaller paquete/md-time.spec --distpath dist/app --workpath dist/trabajo --noconfirm
+
+      - name: Crear el instalador
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $version = python -c "import sys; sys.path.insert(0, 'backend'); import escritorio; print(escritorio.__version__)"
+          & $iscc "/DVersion=$version" paquete\md-time.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist\instalador\*.exe | ForEach-Object {
+            "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)" |
+              Set-Content -Encoding ascii "$($_.FullName).sha256"
+            Get-Content "$($_.FullName).sha256"
+          }
+
+      - name: Probar la instalación de verdad
+        shell: powershell
+        run: |
+          $setup = (Get-ChildItem dist\instalador\*.exe | Select-Object -First 1).FullName
+          powershell -NoProfile -ExecutionPolicy Bypass -File paquete\probar.ps1 -Instalador $setup
+          exit $LASTEXITCODE
+
+      - if: failure()
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\MD-Time-App\registros\md-time.log" -ErrorAction SilentlyContinue
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MD-Time-Setup
+          path: |
+            dist/instalador/*.exe
+            dist/instalador/*.sha256
+          if-no-files-found: error
