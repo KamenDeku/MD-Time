@@ -439,6 +439,10 @@ class JobManager:
             folders, base = local.output_location(rel)
             name = musicout.publish(root, output, base, item["format"], folders, flag)
             self._discard_output(output)
+            try:
+                self.db.add_local_copy(name, item["id"])
+            except sqlite3.Error:
+                logger.warning("no se pudo anotar una copia local", exc_info=True)
             self._complete_item(item, status="done", progress=1.0, output_name=name, output_in="musica")
         except media.Cancelled:
             self._cancel_item(item)

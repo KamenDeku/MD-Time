@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { expect, test as base, type APIRequestContext, type Locator, type Page } from '@playwright/test';
 
-import { resetMusic } from './music';
+import { onlyMine, resetMusic } from './music';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==',
@@ -35,6 +35,7 @@ const test = base.extend<{ guard: void }>({
 });
 
 const SHOTS = join(process.cwd(), '..', '.opencode', 'tasks', 'archivos-capturas');
+const SHOTS_FILTERS = join(process.cwd(), '..', '.opencode', 'tasks', 'filtros-capturas');
 
 function uniqueId(): string {
   const { project, testId, retry, repeatEachIndex } = test.info();
@@ -278,6 +279,117 @@ test('los botones del filtro no van pegados a la línea de arriba', async ({ pag
   const chip = await page.locator('.filter-chip').first().boundingBox();
   expect(chip!.y - (bar!.y + bar!.height)).toBeGreaterThanOrEqual(10);
 });
+
+const formatChip = (page: Page, name: string) =>
+  page.getByRole('group', { name: 'Formato' }).getByRole('checkbox', { name: new RegExp(`^${name}`) });
+const originalsChip = (page: Page) => page.getByRole('checkbox', { name: /^Solo originales/ });
+
+test('chips de formato: solo los que hay, con contador, varios a la vez y combinados con la búsqueda', async ({
+  page,
+}) => {
+  await tab(page, 'Archivos').click();
+  await onlyMine(page);
+  const rows = page.locator('ul.files > li');
+  await expect(rows).toHaveCount(3);
+  await expect(formatChip(page, 'FLAC')).toBeVisible();
+  await expect(formatChip(page, 'WAV')).toBeVisible();
+  await expect(formatChip(page, 'MP3')).toBeVisible();
+  await expect(formatChip(page, 'MP4')).toHaveCount(0); // solo los formatos que existen
+  await expect(page.locator('.format-filter .filter-chip', { hasText: 'FLAC' })).toContainText('1');
+  await expect(page.getByRole('group', { name: 'Formato' }).getByRole('checkbox', { name: 'Todos' })).toBeChecked();
+
+  await formatChip(page, 'FLAC').check();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('suelta.flac');
+  await formatChip(page, 'WAV').check(); // varios a la vez
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator('.list-bar .count')).toHaveText('2 archivos');
+
+  // La búsqueda se combina con el formato, y «Seleccionar todo» respeta ambos.
+  await page.getByLabel('Buscar en mis archivos').fill('rota');
+  await expect(rows).toHaveCount(1);
+  await page.getByRole('checkbox', { name: 'Seleccionar lo filtrado' }).check();
+  await expect(page.locator('.sel-count')).toHaveText('1 marcado');
+  await page.getByLabel('Buscar en mis archivos').fill('');
+  await expect(page.locator('.sel-count')).toHaveText('1 marcado');
+  const all = page.getByRole('checkbox', { name: 'Seleccionar lo filtrado' });
+  await all.click(); // parcial: quita lo marcado
+  await expect(page.locator('.sel-count')).toHaveText('0 marcados');
+  await all.check();
+  await expect(page.locator('.sel-count')).toHaveText('2 marcados');
+  await all.uncheck();
+  await expect(page.locator('.sel-count')).toHaveText('0 marcados');
+
+  // «Todos» limpia la elección.
+  await page.getByRole('group', { name: 'Formato' }).getByRole('checkbox', { name: 'Todos' }).check();
+  await expect(rows).toHaveCount(3);
+  // Un formato por sí solo: MP3.
+  await formatChip(page, 'MP3').check();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText('propia.mp3');
+});
+
+test('Solo originales: la descarga se ve y su exportación y la copia « (2)» no; se recuerda', async ({ page }) => {
+  const id = uniqueId().replace(/[^A-Za-z0-9]/g, '');
+  const title = await download(page, `orig${id}`);
+  await tab(page, 'Archivos').click();
+  await filter(page, 'Descargadas').check();
+  await rowOf(page, title).getByRole('checkbox').check();
+  const first = await queued(page, page.getByRole('button', { name: 'Igualar 1 archivo' }));
+  await expect(first).toContainText('1 de 1 listos', { timeout: 30_000 });
+  await tab(page, 'Archivos').click();
+  await rowOf(page, 'suelta.flac').getByRole('checkbox').check();
+  const second = await queued(page, page.getByRole('button', { name: 'Igualar 1 archivo' }));
+  await expect(second).toContainText('1 de 1 listos', { timeout: 30_000 });
+
+  await tab(page, 'Archivos').click();
+  // Vista normal: sale la exportación de la descarga y la copia; la descarga se oculta.
+  await expect(rowOf(page, 'suelta (2).flac')).toBeVisible();
+  await expect(rowOf(page, title)).toHaveCount(1);
+  await expect(rowOf(page, title).getByText('Descargada')).toHaveCount(0);
+
+  await originalsChip(page).check();
+  await expect(rowOf(page, 'suelta (2).flac')).toHaveCount(0);
+  await expect(rowOf(page, 'suelta.flac')).toBeVisible();
+  await expect(rowOf(page, title)).toHaveCount(1);
+  await expect(rowOf(page, title).getByText('Descargada')).toBeVisible(); // ahora es la descarga
+  const shown = await page.locator('ul.files > li').count();
+  await expect(page.locator('.filter-chip', { hasText: 'Solo originales' })).toContainText(String(shown));
+
+  // Combinado con formato y búsqueda.
+  await formatChip(page, 'FLAC').check();
+  await expect(page.locator('ul.files > li')).toHaveCount(1);
+  await formatChip(page, 'FLAC').uncheck();
+  await page.getByLabel('Buscar en mis archivos').fill(title);
+  await expect(page.locator('ul.files > li')).toHaveCount(1);
+  await page.getByLabel('Buscar en mis archivos').fill('');
+
+  // Se recuerda entre visitas.
+  await page.reload();
+  await tab(page, 'Archivos').click();
+  await expect(originalsChip(page)).toBeChecked();
+  await expect(rowOf(page, 'suelta (2).flac')).toHaveCount(0);
+  await originalsChip(page).uncheck();
+  await page.reload();
+  await tab(page, 'Archivos').click();
+  await expect(originalsChip(page)).not.toBeChecked();
+  await expect(rowOf(page, 'suelta (2).flac')).toBeVisible();
+});
+
+for (const [name, width, height] of [['escritorio', 1440, 900], ['movil', 390, 844]] as const) {
+  test(`filtros de formato y Solo originales: captura ${name}`, async ({ page }) => {
+    test.skip(test.info().project.name !== 'firefox', 'las capturas se hacen una vez');
+    await page.setViewportSize({ width, height });
+    await tab(page, 'Archivos').click();
+    await expect(page.locator('ul.files > li').first()).toBeVisible();
+    await originalsChip(page).check();
+    await formatChip(page, 'FLAC').check();
+    await formatChip(page, 'WAV').check();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    mkdirSync(SHOTS_FILTERS, { recursive: true });
+    await page.screenshot({ path: join(SHOTS_FILTERS, `filtros-${name}.png`) });
+  });
+}
 
 for (const width of [360, 420, 1440]) {
   test(`Archivos a ${width} px: sin desbordar y con captura`, async ({ page }) => {

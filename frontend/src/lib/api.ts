@@ -283,6 +283,10 @@ export type FileSource = 'local' | 'download';
 export interface FileEntry extends LocalFile {
   source: FileSource;
   kind: TrackKind;
+  /** Copia hecha por MD-Time (exportación de una descarga o copia de igualar el volumen). */
+  copy?: boolean;
+  /** Solo en descargas: ya tiene una exportación en la carpeta de música. */
+  exported?: boolean;
   /** Solo en descargas. */
   channel?: string | null;
 }

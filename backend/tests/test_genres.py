@@ -557,7 +557,7 @@ def test_migracion_v7_a_v8_conserva_las_filas_y_es_repetible(tmp_path):
 
     for attempt in range(2):
         db = Database(path)
-        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 9
+        assert db.conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION == 10
         assert _snapshot(
             db.conn, {table: columns for table, columns in tables.items()}
         ) == before
@@ -581,7 +581,7 @@ def test_migracion_v7_a_v8_conserva_las_filas_y_es_repetible(tmp_path):
 
     # El intento 2 no cambió la versión ni volvió a tocar filas.
     conn = sqlite3.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 10
     assert _snapshot(conn, tables) == before
     conn.close()
 
@@ -605,7 +605,7 @@ def test_migracion_v6_a_v8_actualiza_sin_perder_datos(tmp_path):
     conn.close()
 
     db = Database(path)
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 10
     track = db.get_track("t1")
     assert track["title"] == "Vieja" and track["genres"] is None
     assert db.conn.execute("PRAGMA table_info(track_tags)").fetchall()

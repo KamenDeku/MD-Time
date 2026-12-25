@@ -19,7 +19,7 @@ from typing import Any, Callable, Iterable, Optional
 
 from . import safety
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 BACKUP_METADATA_TABLE = "_mdtime_backup_identity"
 BACKUP_METADATA_MARKER = "mdtime-owned-backup-v1"
 
@@ -113,6 +113,14 @@ CREATE TABLE IF NOT EXISTS music_exports (
 CREATE INDEX IF NOT EXISTS music_exports_rel ON music_exports(rel);
 CREATE INDEX IF NOT EXISTS music_exports_track ON music_exports(track_id);
 
+-- v10: copias que MD-Time dejó en la carpeta de música al igualar el volumen de archivos propios.
+-- ``rel`` sigue al archivo cuando la app lo renombra o lo convierte; nunca se borra el archivo.
+CREATE TABLE IF NOT EXISTS local_copies (
+  rel        TEXT PRIMARY KEY,
+  item_id    INTEGER,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 
 CREATE TABLE IF NOT EXISTS searches (
@@ -183,6 +191,11 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _posix_rel(rel: str) -> str:
+    """Ruta relativa con ``/``: las antiguas de Windows traen ``\\``."""
+    return rel.replace("\\", "/")
+
+
 class Database:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
@@ -233,6 +246,8 @@ class Database:
                             conn.execute(f"ALTER TABLE job_items ADD COLUMN {column} {definition}")
                     if previous_version < 7:
                         self._backfill_retry_of(conn)
+                    if previous_version < 10:
+                        self._backfill_local_copies(conn)
                     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
                     conn.commit()
                     if existing_file and previous_version < SCHEMA_VERSION:
@@ -338,6 +353,27 @@ class Database:
         if row is None or row[0] != backup_id:
             return None
         return info
+
+    @staticmethod
+    def _backfill_local_copies(conn: sqlite3.Connection) -> None:
+        """Anota las copias que ya dejaron las exportaciones de archivos propios (solo al migrar a v10)."""
+        rows = conn.execute(
+            "SELECT i.id, i.output_name, j.params, j.created_at FROM job_items i"
+            " JOIN jobs j ON j.id = i.job_id"
+            " WHERE j.type = 'export' AND i.output_in = 'musica' AND i.status = 'done'"
+            " AND i.output_name IS NOT NULL AND i.output_name != ''"
+        ).fetchall()
+        for row in rows:
+            try:
+                params = json.loads(row["params"])
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(params, dict) or not params.get("local") or params.get("flac"):
+                continue
+            conn.execute(
+                "INSERT OR IGNORE INTO local_copies (rel, item_id, created_at) VALUES (?, ?, ?)",
+                (_posix_rel(row["output_name"]), row["id"], row["created_at"]),
+            )
 
     @staticmethod
     def _backfill_retry_of(conn: sqlite3.Connection) -> None:
@@ -874,15 +910,34 @@ class Database:
             self.conn.commit()
 
     def move_music_export(self, old_rel: str, new_rel: str) -> None:
-        """La app renombró o convirtió el archivo: el rastro lo sigue."""
+        """La app renombró o convirtió el archivo: el rastro (de descarga o de copia) lo sigue."""
+        old_rel, new_rel = _posix_rel(old_rel), _posix_rel(new_rel)
         with self._lock:
-            if not self.conn.execute(
-                "SELECT 1 FROM music_exports WHERE rel = ?", (old_rel,)
-            ).fetchone():
-                return
-            self.conn.execute("DELETE FROM music_exports WHERE rel = ?", (new_rel,))
-            self.conn.execute("UPDATE music_exports SET rel = ? WHERE rel = ?", (new_rel, old_rel))
+            if self.conn.execute("SELECT 1 FROM music_exports WHERE rel = ?", (old_rel,)).fetchone():
+                self.conn.execute("DELETE FROM music_exports WHERE rel = ?", (new_rel,))
+                self.conn.execute("UPDATE music_exports SET rel = ? WHERE rel = ?", (new_rel, old_rel))
+            if self.conn.execute("SELECT 1 FROM local_copies WHERE rel = ?", (old_rel,)).fetchone():
+                self.conn.execute("DELETE FROM local_copies WHERE rel = ?", (new_rel,))
+                self.conn.execute("UPDATE local_copies SET rel = ? WHERE rel = ?", (new_rel, old_rel))
             self.conn.commit()
+
+    def add_local_copy(self, rel: str, item_id: Optional[int]) -> None:
+        """Anota que ``rel`` es una copia hecha por MD-Time de un archivo propio."""
+        rel = _posix_rel(rel)
+        with self._lock:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO local_copies (rel, item_id, created_at) VALUES (?, ?, ?)",
+                (rel, item_id, utc_now()),
+            )
+            self.conn.commit()
+
+    def copy_rels(self) -> set[str]:
+        """Rutas (relativas a la música) que son copias: exportaciones de descargas o de archivos propios."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT rel FROM music_exports UNION SELECT rel FROM local_copies"
+            ).fetchall()
+        return {row["rel"] for row in rows}
 
     def exported_rels(self) -> dict[str, set[str]]:
         """Para cada pista, las rutas (relativas a la música) de sus exportaciones."""

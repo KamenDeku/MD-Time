@@ -1,7 +1,11 @@
 """Lista de «Archivos»: la música propia y las descargas de la Biblioteca, juntas y sin repetidos.
 
 Una descarga que ya tiene una versión exportada en la carpeta de música (y esa versión sigue
-existiendo) no se lista: sale solo la exportada. La original sigue en la Biblioteca.
+existiendo) lleva ``exported: True``: la interfaz la oculta en la vista normal (sale solo la exportada)
+y la muestra con «Solo originales». La original sigue en la Biblioteca.
+
+Cada archivo lleva ``copy``: ``True`` si es una copia que hizo MD-Time (exportación de una descarga
+o copia de igualar el volumen); ``False`` si es un original. «Solo originales» se filtra en la interfaz.
 """
 
 from __future__ import annotations
@@ -64,16 +68,18 @@ class Coalescer:
 
 def listing(db: Database, library: local.LocalLibrary, data_dir: Path) -> dict:
     scan = library.scan()  # nunca mira biblioteca/, exportados/ ni tmp/ de la carpeta de datos
+    copies = db.copy_rels()
     present: set[str] = set()
     files: list[dict] = []
     for entry in scan["files"]:
         rel = PurePosixPath(entry["folder"], entry["name"]).as_posix() if entry["folder"] else entry["name"]
         present.add(rel)
-        files.append({**entry, "source": "local", "kind": kind_of_ext(entry["ext"])})
+        files.append({**entry, "source": "local", "kind": kind_of_ext(entry["ext"]),
+                      "copy": rel in copies})
 
     exported = db.exported_rels()
     library_dir = Path(data_dir) / "biblioteca"
-    tracks = [t for t in db.list_tracks() if not exported.get(t["id"], set()) & present]
+    tracks = db.list_tracks()
     infos = local.stat_all([library_dir / t["id"] / t["file_name"] for t in tracks])
     for track, info in zip(tracks, infos):
         if info is None:  # el archivo ya no está: no hay nada que medir ni exportar
@@ -83,7 +89,8 @@ def listing(db: Database, library: local.LocalLibrary, data_dir: Path) -> dict:
         files.append({
             "id": track["id"], "name": f"{base}.{ext}", "folder": "", "ext": ext,
             "size": info.st_size, "source": "download", "kind": track["kind"],
-            "channel": track["channel"],
+            "channel": track["channel"], "copy": False,
+            "exported": bool(exported.get(track["id"], set()) & present),
         })
     return {
         "folder": scan["folder"], "exists": scan["exists"], "truncated": scan["truncated"],

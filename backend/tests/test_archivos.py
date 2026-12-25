@@ -77,10 +77,15 @@ def _export(client: TestClient, track_id: str, fmt: str = "mp3", **entry) -> dic
     return wait_job(client, response.json()["job_id"], timeout=60)
 
 
-def _files(client: TestClient) -> list[dict]:
+def _all_files(client: TestClient) -> list[dict]:
     response = client.get("/api/files")
     assert response.status_code == 200, response.text
     return response.json()["files"]
+
+
+def _files(client: TestClient) -> list[dict]:
+    """Lo que ve la interfaz en la vista normal: una descarga ya exportada no sale."""
+    return [f for f in _all_files(client) if not f.get("exported")]
 
 
 def _names(client: TestClient) -> list[str]:
@@ -774,11 +779,11 @@ def _v8_database(path: Path) -> None:
 
 
 def test_migracion_v8_a_v9_con_respaldo_y_exportaciones_antiguas(tmp_path):
-    assert SCHEMA_VERSION == 9
+    assert SCHEMA_VERSION == 10
     path = tmp_path / "musica.db"
     _v8_database(path)
     db = Database(path)
-    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 9
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 10
     backups = list(tmp_path.glob("musica.db.backup-*.sqlite"))
     assert len(backups) == 1
     old = sqlite3.connect(backups[0])
@@ -797,7 +802,7 @@ def test_migracion_v8_a_v9_con_respaldo_y_exportaciones_antiguas(tmp_path):
 def test_una_base_mas_nueva_no_se_abre(tmp_path):
     path = tmp_path / "musica.db"
     conn = sqlite3.connect(path)
-    conn.execute("PRAGMA user_version = 10")
+    conn.execute("PRAGMA user_version = 11")
     conn.commit()
     conn.close()
     with pytest.raises(RuntimeError):
@@ -1042,3 +1047,107 @@ def test_borrar_la_pista_mientras_se_exporta_no_marca_error(client, tmp_path, mo
     assert job["items"][0]["status"] == "done"
     assert job["items"][0]["output_name"] == "Borrada.mp3"
     assert _tree(_music(client)) == ["Borrada.mp3"]
+
+
+# ---------------------------------------------------------------------------
+# Copias hechas por MD-Time (v10): el campo ``copy`` del listado
+# ---------------------------------------------------------------------------
+
+def _copy_flags(client: TestClient) -> dict[str, bool]:
+    return {f["name"]: f["copy"] for f in _files(client)}
+
+
+@requires_ffmpeg
+def test_original_sin_rastro_no_es_copia(client, local_dir):
+    _tone(local_dir / "propia.wav")
+    assert _copy_flags(client) == {"propia.wav": False}
+
+
+@requires_ffmpeg
+def test_exportacion_de_una_descarga_es_copia_y_la_descarga_es_original(client, tmp_path):
+    track_id = _track(client, tmp_path)
+    assert [(f["copy"], f["exported"]) for f in _all_files(client)] == [(False, False)]  # la descarga
+    _export(client, track_id, "mp3", file_name="Cancion")
+    by_source = {f["source"]: f for f in _all_files(client)}
+    assert by_source["local"]["copy"] is True and by_source["local"]["name"] == "Cancion.mp3"
+    assert by_source["download"]["copy"] is False and by_source["download"]["exported"] is True
+    assert _copy_flags(client) == {"Cancion.mp3": True}  # vista normal: sale solo la exportación
+
+
+@requires_ffmpeg
+def test_salida_local_con_numero_es_copia_y_el_original_no(client, local_dir):
+    _tone(local_dir / "mi_musica" / "bajo.wav")
+    ident = client.get("/api/local").json()["files"][0]["id"]
+    response = client.post("/api/local/exports", json={"files": [ident], "format": "keep"})
+    job = wait_job(client, response.json()["job_id"], timeout=60)
+    assert job["items"][0]["output_name"] == "mi_musica/bajo (2).wav"
+    assert _copy_flags(client) == {"bajo.wav": False, "bajo (2).wav": True}
+    assert _ctx(client).db.copy_rels() == {"mi_musica/bajo (2).wav"}
+    assert _tree(local_dir) == ["mi_musica/bajo (2).wav", "mi_musica/bajo.wav"]  # no se tocó nada
+
+
+@requires_ffmpeg
+def test_renombrar_una_copia_sigue_siendo_copia(client, local_dir):
+    _tone(local_dir / "bajo.wav")
+    ident = client.get("/api/local").json()["files"][0]["id"]
+    wait_job(client, client.post("/api/local/exports", json={"files": [ident], "format": "keep"}).json()["job_id"], timeout=60)
+    analyzed = client.post("/api/names/analyze", json={}).json()["files"]
+    copia = next(f for f in analyzed if f["name"] == "bajo (2)")
+    client.post("/api/names/apply", json={"files": [{"id": copia["id"], "name": "Nueva"}]})
+    assert _copy_flags(client) == {"bajo.wav": False, "Nueva.wav": True}
+    client.post("/api/names/undo", json={})
+    assert _copy_flags(client) == {"bajo.wav": False, "bajo (2).wav": True}
+
+
+def test_mover_el_rastro_de_una_copia_y_de_una_exportacion(tmp_path):
+    db = Database(tmp_path / "musica.db")
+    db.add_local_copy("a (2).mp3", 1)
+    db.move_music_export("a (2).mp3", "b.mp3")
+    assert db.copy_rels() == {"b.mp3"}
+    db.move_music_export("sin rastro.mp3", "otro.mp3")  # no inventa nada
+    assert db.copy_rels() == {"b.mp3"}
+    db.close()
+
+
+# ---------------------------------------------------------------------------
+# Migración v9 -> v10
+# ---------------------------------------------------------------------------
+
+def test_migracion_v9_a_v10_rellena_las_copias_locales(tmp_path):
+    path = tmp_path / "musica.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(SCHEMA)
+    conn.execute("DROP TABLE local_copies")
+    ok = '{"local": true, "files": ["a.wav", "b.wav"]}'
+    conn.execute("INSERT INTO jobs (id, type, status, params, created_at) VALUES ('l','export','done',?,'t')", (ok,))
+    conn.execute("INSERT INTO jobs (id, type, status, params, created_at) VALUES ('f','export','done',?,'t')",
+                 ('{"local": true, "flac": true, "files": []}',))
+    conn.execute("INSERT INTO jobs (id, type, status, params, created_at) VALUES ('d','export','done','{}','t')")
+    conn.execute("INSERT INTO jobs (id, type, status, params, created_at) VALUES ('x','export','done','no json','t')")
+    rows = [("l", 1, "done", "musica", "a (2).wav"), ("l", 2, "failed", "musica", "b (2).wav"),
+            ("f", 1, "done", "musica", "c.flac"), ("d", 1, "done", "musica", "d.mp3"),
+            ("x", 1, "done", "musica", "x.mp3"), ("l", 3, "done", None, "vieja (2).wav"),
+            ("l", 4, "done", "musica", "mi_musica\\bajo (2).wav")]
+    for job, pos, status, where, name in rows:
+        conn.execute(
+            "INSERT INTO job_items (job_id, position, label, format, status, output_in, output_name)"
+            " VALUES (?,?,?,?,?,?,?)", (job, pos, "x", "keep", status, where, name))
+    conn.execute("PRAGMA user_version = 9")
+    conn.commit()
+    conn.close()
+    db = Database(path)
+    assert db.conn.execute("PRAGMA user_version").fetchone()[0] == 10
+    assert db.copy_rels() == {"a (2).wav", "mi_musica/bajo (2).wav"}  # (con \\ antigua en POSIX) solo salidas locales terminadas en la música
+    assert len(list(tmp_path.glob("musica.db.backup-*.sqlite"))) == 1
+    db.close()
+    Database(path).conn  # abrir otra vez no repite ni duplica
+    assert len(list(tmp_path.glob("musica.db.backup-*.sqlite"))) == 1
+
+
+def test_rutas_con_barra_invertida_se_guardan_y_mueven_en_posix(tmp_path):
+    db = Database(tmp_path / "musica.db")
+    db.add_local_copy("mi_musica\\a (2).wav", 1)
+    assert db.copy_rels() == {"mi_musica/a (2).wav"}
+    db.move_music_export("mi_musica\\a (2).wav", "mi_musica\\b.wav")
+    assert db.copy_rels() == {"mi_musica/b.wav"}
+    db.close()

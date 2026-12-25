@@ -47,6 +47,37 @@
   let { onQueued, onOpenSettings }: Props = $props();
 
   const BATCH = 500; // máximo de archivos por trabajo
+  const ORIGINALS_KEY = 'md-time.archivos.solo-originales';
+  const FORMAT_ORDER = ['mp3', 'm4a', 'opus', 'flac', 'wav', 'mp4'];
+
+  function readOriginals(): boolean {
+    try {
+      return localStorage.getItem(ORIGINALS_KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+
+  function formatRank(ext: string): number {
+    const at = FORMAT_ORDER.indexOf(ext);
+    return at === -1 ? FORMAT_ORDER.length : at;
+  }
+
+  function toggleFormat(ext: string): void {
+    formatFilter = formatFilter.includes(ext)
+      ? formatFilter.filter((value) => value !== ext)
+      : [...formatFilter, ext];
+  }
+
+  function setOriginals(value: boolean): void {
+    originalsOnly = value;
+    try {
+      if (value) localStorage.setItem(ORIGINALS_KEY, '1');
+      else localStorage.removeItem(ORIGINALS_KEY);
+    } catch {
+      // sin almacenamiento: vale solo para esta visita
+    }
+  }
 
   let gainBlocked = $state(false);
   let listing = $state<FilesListing | null>(null);
@@ -55,6 +86,10 @@
   let query = $state('');
   /** Todo, solo la música propia o solo las descargas de la Biblioteca. */
   let sourceFilter = $state<'all' | FileSource>('all');
+  /** Formatos elegidos (vacío = todos). */
+  let formatFilter = $state<string[]>([]);
+  /** «Solo originales»: sin las copias que hizo MD-Time. Se recuerda entre visitas. */
+  let originalsOnly = $state(readOriginals());
   let selected = $state<Record<string, boolean>>({});
   let failed = $state<Record<string, string>>({});
   let measuring = $state<string | null>(null);
@@ -79,9 +114,28 @@
   let lastPicked: string | null = null;
 
   let files = $derived(listing?.files ?? []);
+  // Vista normal: una descarga ya exportada se oculta (sale su exportación). «Solo originales»:
+  // sale la descarga y no sus copias.
+  let base = $derived(
+    originalsOnly ? files.filter((file) => !file.copy) : files.filter((file) => !file.exported),
+  );
+  let formatSet = $derived(new Set(formatFilter));
+  const bySource = (file: FileEntry) => sourceFilter === 'all' || file.source === sourceFilter;
+  const byFormat = (file: FileEntry) => formatSet.size === 0 || formatSet.has(file.ext);
   // El filtro y la búsqueda mandan sobre la lista, el «marcar todo» y los contadores.
-  let inFilter = $derived(
-    sourceFilter === 'all' ? files : files.filter((file) => file.source === sourceFilter),
+  let inFilter = $derived(base.filter((file) => bySource(file) && byFormat(file)));
+  let formatChips = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const file of base) {
+      if (bySource(file)) counts.set(file.ext, (counts.get(file.ext) ?? 0) + 1);
+    }
+    for (const ext of formatFilter) if (!counts.has(ext)) counts.set(ext, 0);
+    return [...counts].sort(
+      ([a], [b]) => formatRank(a) - formatRank(b) || a.localeCompare(b),
+    );
+  });
+  let originalsCount = $derived(
+    files.filter((file) => !file.copy && bySource(file) && byFormat(file)).length,
   );
   let visible = $derived.by(() => {
     const text = query.trim().toLocaleLowerCase();
@@ -89,17 +143,19 @@
       ? inFilter.filter((file) => `${file.folder}/${file.name}`.toLocaleLowerCase().includes(text))
       : inFilter;
   });
-  let localCount = $derived(files.filter((file) => file.source === 'local').length);
-  let downloadCount = $derived(files.length - localCount);
+  let sourceBase = $derived(base.filter(byFormat));
+  let localCount = $derived(sourceBase.filter((file) => file.source === 'local').length);
+  let downloadCount = $derived(sourceBase.length - localCount);
   let chosen = $derived(files.filter((file) => selected[file.id]));
   // Lo marcado que la búsqueda deja fuera sigue contando para las acciones; se avisa.
   let chosenVisible = $derived(visible.filter((file) => selected[file.id]).length);
   let hidden = $derived(chosen.length - chosenVisible);
-  let filtered = $derived(query.trim() !== '' || sourceFilter !== 'all');
+  let hasFilter = $derived(sourceFilter !== 'all' || formatFilter.length > 0 || originalsOnly);
+  let filtered = $derived(query.trim() !== '' || hasFilter);
   let outsideOf = $derived(
-    query.trim() !== '' && sourceFilter !== 'all'
+    query.trim() !== '' && hasFilter
       ? 'de la búsqueda o del filtro'
-      : sourceFilter !== 'all'
+      : hasFilter
         ? 'del filtro'
         : 'de la búsqueda',
   );
@@ -437,14 +493,44 @@
 
       <fieldset class="source-filter">
         <legend class="sr-only">Mostrar</legend>
-        {#each [['all', 'Todo', files.length], ['local', 'Mi música', localCount], ['download', 'Descargadas', downloadCount]] as const as [value, label, count] (value)}
+        {#each [['all', 'Todo', sourceBase.length], ['local', 'Mi música', localCount], ['download', 'Descargadas', downloadCount]] as const as [value, label, count] (value)}
           <label class="filter-chip" class:on={sourceFilter === value}>
             <input type="radio" name="local-source" {value} bind:group={sourceFilter} />
             <span>{label}</span>
             <span class="filter-count mono faint">{count}</span>
           </label>
         {/each}
+        <label class="filter-chip" class:on={originalsOnly}>
+          <input
+            type="checkbox"
+            checked={originalsOnly}
+            onchange={(event) => setOriginals(event.currentTarget.checked)}
+          />
+          <span>Solo originales</span>
+          <span class="filter-count mono faint">{originalsCount}</span>
+        </label>
       </fieldset>
+
+      {#if formatChips.length > 1 || formatFilter.length > 0}
+        <fieldset class="source-filter format-filter">
+          <legend class="sr-only">Formato</legend>
+          <label class="filter-chip" class:on={formatFilter.length === 0}>
+            <input
+              type="checkbox"
+              checked={formatFilter.length === 0}
+              onchange={() => (formatFilter = [])}
+            />
+            <span>Todos</span>
+          </label>
+          {#each formatChips as [ext, count] (ext)}
+            <label class="filter-chip" class:on={formatSet.has(ext)}>
+              <input type="checkbox" checked={formatSet.has(ext)} onchange={() => toggleFormat(ext)} />
+              <span>{ext.toUpperCase()}</span>
+              <span class="filter-count mono faint">{count}</span>
+            </label>
+          {/each}
+        </fieldset>
+      {/if}
 
       {#if visible.length > 0}
         <div class="list-sel">
@@ -479,7 +565,7 @@
         <div class="list-state">
           {#if loading && !listing}
             <p class="muted"><Icon name="spinner" size={16} /> Buscando…</p>
-          {:else if query.trim() || (listing && files.length > 0 && sourceFilter !== 'all')}
+          {:else if query.trim() || (listing && files.length > 0 && hasFilter)}
             <Icon name="search" size={48} />
             <h3>Sin resultados</h3>
             <p class="muted">Prueba otra búsqueda o cambia el filtro.</p>
@@ -777,6 +863,10 @@
   .filter-chip:has(input:focus-visible) {
     outline: 3px solid var(--ok);
     outline-offset: 2px;
+  }
+
+  .format-filter {
+    padding-top: 0;
   }
 
   .filter-count {
