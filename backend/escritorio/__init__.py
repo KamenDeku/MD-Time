@@ -3,4 +3,4 @@
 Se puede importar y probar en Linux; lo específico de Windows está en ``windows.py``.
 """
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"

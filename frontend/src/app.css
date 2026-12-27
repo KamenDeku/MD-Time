@@ -33,6 +33,9 @@
   --state-blue: #52b9ff;
   --state-yellow: #ffe45c;
   --state-green: #39ff88;
+  /* Sugerencias de IA: cian fuera de los cuatro botones, legible sobre panel y campo. */
+  --ai: #7ad7ff;
+  --ai-soft: #102330;
 
   --header-h: 4.25rem;
   --dock-h: 0px;
@@ -255,6 +258,13 @@ button {
   border-color: var(--text-faint);
 }
 
+/* Campo con valor sugerido por IA: borde y fondo propios, sin quitarle el foco global. */
+.input.input-ai,
+.input.input-ai:hover {
+  border-color: var(--ai);
+  background: var(--ai-soft);
+}
+
 .select {
   width: auto;
 }
@@ -379,6 +389,11 @@ button {
 
 .chip-warn {
   color: var(--warn);
+  border-color: currentColor;
+}
+
+.chip-ai {
+  color: var(--ai);
   border-color: currentColor;
 }
 
@@ -1215,12 +1230,18 @@ html:has(.side-foot) {
   color: var(--state-yellow);
 }
 
+.chip-ai {
+  --chip-ico: url('../node_modules/pixelarticons/svg/sparkles.svg');
+  color: var(--ai);
+  border-color: currentColor;
+}
+
 .chip-cancelled,
 .chip-skipped {
   --chip-ico: url('../node_modules/pixelarticons/svg/minus.svg');
 }
 
-:is(.chip-queued, .chip-running, .chip-live, .chip-done, .chip-failed, .chip-warn, .chip-cancelled, .chip-skipped)::before {
+:is(.chip-queued, .chip-running, .chip-live, .chip-done, .chip-failed, .chip-warn, .chip-ai, .chip-cancelled, .chip-skipped)::before {
   content: '';
 }
 

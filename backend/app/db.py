@@ -1098,6 +1098,18 @@ class Database:
             rows = self.conn.execute(sql + " ORDER BY created_at, rowid").fetchall()
         return [dict(row) for row in rows]
 
+    def recent_applied_rels(self, limit: int = 400) -> list[str]:
+        """Rutas relativas de nombres ya aplicados (renombrados ``hecho`` y exportaciones), las más
+        recientes primero. Solo lectura: lo usa la muestra de estilo de las sugerencias con IA."""
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT rel FROM (SELECT new_rel AS rel, created_at, id FROM renames WHERE status = 'hecho'"
+                " UNION ALL SELECT rel, created_at, id FROM music_exports)"
+                " ORDER BY created_at DESC, id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+        return [row["rel"] for row in rows]
+
     # -- renombrados ----------------------------------------------------------
     def add_rename(self, **row: Any) -> int:
         """Se confirma en disco antes de que el archivo cambie de nombre."""

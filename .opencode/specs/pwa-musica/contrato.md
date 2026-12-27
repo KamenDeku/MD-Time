@@ -634,3 +634,34 @@ se conserve).
   ejecuta uno a uno, en orden); 5000 canciones son 10 trabajos. El espacio en disco se comprueba por elemento al
   descargarlo (`MIN_FREE_BYTES`, 2 GiB libres más lo esperado), no al crear los trabajos: si se acaba, fallan los
   elementos siguientes.
+
+## 17. Sugerencias de nombre con IA (fase 10, opcional)
+
+Apagada por omisión; solo corre cuando el usuario pulsa «Sugerir con IA». Diseño: `.opencode/specs/sugerencias-ia-nombres/`.
+La elección vive en `ia.json` de la carpeta privada (nunca en el repo ni en la carpeta de datos).
+
+- `GET /api/ai` → `{"enabled", "provider", "model", "style_examples", "warning": null|texto, "windows": bool,
+  "providers": [{"id", "label", "installed": true|false|null, "version", "reason"}]}`. `installed` es `null` y `reason`
+  «sin comprobar» hasta que alguien pulse «Comprobar»: el GET **no** lanza ningún proceso. Solo si `windows` es `true`
+  trae además `runner` (`auto|native|wsl`), `wsl_distro` y `wsl_distros` (la última lista guardada en memoria; el GET no
+  llama a `wsl.exe`). `Cache-Control: no-store`.
+- `PUT /api/ai` `{"enabled"?, "provider"?, "model"?, "style_examples"?, "runner"?, "wsl_distro"?}` (JSON, ≤ 64 KiB) →
+  `200` con el mismo cuerpo que el GET. Proveedor registrado (`claude`, `copilot`), modelo `^[A-Za-z0-9._:-]{0,64}$`,
+  distro `^[A-Za-z0-9._-]{1,64}$` o vacía. Inválido → `422 invalid_request`; disco → `500 ai_not_saved`.
+- `POST /api/ai/check` `{}` → `200` como el GET, tras volver a comprobar los proveedores (y, en Windows, volver a listar
+  las distros con `wsl.exe -l -q`). Es la única forma de refrescar ese estado.
+- `POST /api/names/ai` `{"tracks": [ids]}` (Biblioteca) o `{"files": [ids]}` (Nombres), uno solo de los dos, 1 a 40.
+  `202` con el estado y trabajo en segundo plano. Errores: `409 ai_disabled` (apagada), `409 ai_unavailable` (CLI no
+  instalado, sin distro, versión no compatible; el mensaje dice el motivo y no se lanza nada), `409 conflict` (ya hay una
+  operación en marcha, o los archivos ya no están analizados), `404` (pista inexistente).
+- `GET /api/names/ai` → estado `{"operation_id", "status": "idle|running|done|cancelled|failed", "done", "total", "ok",
+  "progress", "provider", "message", "results": [{"id", "ai_name": texto|null, "ai_error": null|"timeout"|"invalid"|
+  "not_found"|"failed"|"empty", "detail", "provider"}]}`. Las tandas son de 10 y `done` sube por tanda; `id` es el id real
+  de la pista o del archivo (se reconstruye en el backend; a la IA solo llegan claves locales «1», «2»…).
+- `POST /api/names/ai/cancel` `{}` → `202` con el estado; se nota entre tandas (la tanda en curso termina o vence a los 90 s).
+- SSE: evento `ai-names` con el mismo cuerpo que el estado.
+- Origin propio obligatorio (como `PUT /api/cookies`, `403 bad_origin`) en `PUT /api/ai`, `POST /api/ai/check`,
+  `POST /api/names/ai` y `POST /api/names/ai/cancel`; cuerpo máximo 64 KiB.
+- A la IA nunca se mandan rutas, ids reales, URLs, descripción de YouTube, cookies, `MUSICA_*` ni datos del equipo
+  (lista blanca: título, canal, artista, hasta 15 etiquetas, propuesta de reglas y, si está activado, hasta 10 nombres
+  de la biblioteca como ejemplo de estilo). Un nombre sugerido que no cumple las reglas es `ai_error: "invalid"` y no se corrige.

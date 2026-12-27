@@ -7,6 +7,7 @@
  */
 
 import {
+  aiNamesState,
   cancelJob,
   dismissJob,
   errorMessage,
@@ -16,6 +17,9 @@ import {
   identifyState,
   listJobs,
   retryJob,
+  startAiNames as startAiNamesApi,
+  type AiNamesRequest,
+  type AiNamesState,
   type IdentifyState,
   type RecommendState,
   type JobDetail,
@@ -101,6 +105,7 @@ class QueueStore {
   connectionLost = $state(false);
   nameProgress = $state<NameProgress | null>(null);
   identify = $state<IdentifyState | null>(null);
+  aiNames = $state<AiNamesState | null>(null);
   /** Sube cuando termina una descarga: la biblioteca se recarga sola. */
   revision = $state(0);
 
@@ -124,6 +129,9 @@ class QueueStore {
       // Sin Last-Event-ID: al volver se pregunta cómo va la identificación.
       void identifyState()
         .then((state) => (this.identify = state))
+        .catch(() => {});
+      void aiNamesState()
+        .then((state) => this.applyAiNames(state))
         .catch(() => {});
       recommend.resync();
     });
@@ -149,6 +157,12 @@ class QueueStore {
         this.identify = payload;
       }
     });
+    source.addEventListener('ai-names', (event) => {
+      const payload = parseEvent<AiNamesState>(event);
+      if (payload) {
+        this.applyAiNames(payload);
+      }
+    });
     source.addEventListener('recommend', (event) => {
       const payload = parseEvent<RecommendState>(event);
       if (payload) {
@@ -161,6 +175,47 @@ class QueueStore {
         this.nameProgress = payload;
       }
     });
+  }
+
+  /** Lanza la sugerencia con IA y guarda el estado; los resultados llegan también por SSE. */
+  async startAiNames(body: AiNamesRequest): Promise<AiNamesState> {
+    const state = await startAiNamesApi(body);
+    this.applyAiNames(state);
+    return state;
+  }
+
+  /**
+   * Aplica un estado de `ai-names`. La respuesta del POST, el GET de reconexión y el SSE pueden
+   * llegar desordenados: una operación terminada no vuelve a «running» ni pierde avance o filas.
+   */
+  applyAiNames(state: AiNamesState): void {
+    if (!state.operation_id) {
+      this.aiNames = state;
+      return;
+    }
+    const current = this.aiNames;
+    if (current?.operation_id && current.operation_id === state.operation_id) {
+      const status =
+        current.status !== 'running' && state.status === 'running' ? current.status : state.status;
+      const newer = state.done >= current.done ? state : current;
+      const byId = new Map(current.results.map((result) => [result.id, result]));
+      for (const result of state.results) {
+        if (!byId.has(result.id)) {
+          byId.set(result.id, result);
+        }
+      }
+      this.aiNames = {
+        ...newer,
+        status,
+        done: Math.max(current.done, state.done),
+        total: Math.max(current.total, state.total),
+        ok: Math.max(current.ok, state.ok),
+        progress: Math.max(current.progress, state.progress),
+        results: [...byId.values()],
+      };
+      return;
+    }
+    this.aiNames = state;
   }
 
   disconnect(): void {

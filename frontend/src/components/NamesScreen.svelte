@@ -15,9 +15,11 @@
   import {
     analyzeNames,
     applyNames,
+    cancelAiNames,
     cancelIdentify,
     identifyNames,
     rememberOrigin,
+    getAi,
     getRules,
     DEFAULT_FORMAT,
     putRules,
@@ -26,6 +28,8 @@
     lastRename,
     undoNames,
     showInFolder,
+    type AiNameResult,
+    type AiSettings,
     type NameAnalysis,
     type NameFile,
     type RenameResult,
@@ -59,6 +63,15 @@
   let remembered = $state<string[]>([]);
   let dedupe = $state<boolean | null>(null);
 
+  const AI_MAX = 40; // límite del servidor por operación
+  let ai = $state<AiSettings | null>(null);
+  let aiNames = $state<Record<string, { name: string; provider: string }>>({});
+  let aiFailed = $state<Record<string, boolean>>({});
+  let aiTrackedOp: string | null = null;
+  let aiSeen = new Set<string>();
+  let aiOn = $derived(Boolean(ai?.enabled));
+  let aiRunning = $derived(queue.aiNames?.status === 'running');
+
   let query = $state('');
   let statusFilter = $state('all');
   let originFilter = $state('all');
@@ -76,7 +89,10 @@
 
   let files = $derived(data?.files ?? []);
 
-  const nameOf = (file: NameFile): string => typed[file.id] ?? file.proposed;
+  const nameOf = (file: NameFile): string =>
+    typed[file.id] ?? aiNames[file.id]?.name ?? file.proposed;
+  const aiShown = (file: NameFile): { name: string; provider: string } | null =>
+    typed[file.id] === undefined ? (aiNames[file.id] ?? null) : null;
   const changed = (file: NameFile): boolean => {
     const name = nameOf(file).trim();
     return name !== '' && name !== file.name;
@@ -112,11 +128,17 @@
 
   const marked = (file: NameFile): boolean =>
     changed(file) &&
+    aiNames[file.id] === undefined &&
     (marks[file.id] ??
       ((file.status === 'segura' || (file.status === 'probable' && !file.link)) &&
         !conflicts.has(file.id)));
 
   let chosen = $derived(files.filter(marked));
+  let aiTargets = $derived(
+    (chosen.length > 0 ? chosen : files.filter((file) => file.proposed !== ''))
+      .slice(0, AI_MAX)
+      .map((file) => file.id),
+  );
   let counts = $derived.by(() => {
     const total = { segura: 0, probable: 0, revisar: 0 };
     for (const file of files) {
@@ -201,6 +223,95 @@
     }
   }
 
+  function aiLabel(provider: string): string {
+    const found = ai?.providers.find((item) => item.id === provider);
+    if (found) {
+      return found.label;
+    }
+    return provider === 'claude'
+      ? 'Claude Code'
+      : provider === 'copilot'
+        ? 'GitHub Copilot CLI'
+        : provider;
+  }
+
+  function ingestAi(results: AiNameResult[]): void {
+    for (const result of results) {
+      const key = `${result.id}\0${result.ai_name ?? ''}\0${result.ai_error ?? ''}`;
+      if (aiSeen.has(key)) {
+        continue;
+      }
+      aiSeen.add(key);
+      marks[result.id] = false;
+      if (result.ai_name) {
+        aiNames[result.id] = { name: result.ai_name, provider: result.provider };
+        delete typed[result.id];
+        delete aiFailed[result.id];
+      } else {
+        delete aiNames[result.id];
+        delete typed[result.id];
+        aiFailed[result.id] = true;
+      }
+    }
+  }
+
+  function trackAi(operationId: string | null): void {
+    if (!operationId || aiTrackedOp === operationId) {
+      return;
+    }
+    aiTrackedOp = operationId;
+    aiSeen = new Set();
+    const current = queue.aiNames;
+    if (current?.operation_id === operationId) {
+      ingestAi(current.results);
+    }
+  }
+
+  // Resultados de la operación en curso: se procesan una vez aunque el SSE y el POST se crucen.
+  $effect(() => {
+    const state = queue.aiNames;
+    if (!state?.operation_id) {
+      return;
+    }
+    untrack(() => {
+      if (state.operation_id !== aiTrackedOp) {
+        if (state.status !== 'running') {
+          return;
+        }
+        aiTrackedOp = state.operation_id;
+        aiSeen = new Set();
+      }
+      ingestAi(state.results);
+    });
+  });
+
+  async function suggestAi(): Promise<void> {
+    const ids = aiTargets;
+    if (ids.length === 0) {
+      return;
+    }
+    error = null;
+    for (const id of ids) {
+      delete aiFailed[id];
+      delete aiNames[id];
+      marks[id] = false;
+    }
+    try {
+      const started = await queue.startAiNames({ files: ids });
+      trackAi(started.operation_id);
+    } catch (cause) {
+      error = errorMessage(cause);
+    }
+  }
+
+  async function stopAi(): Promise<void> {
+    try {
+      queue.applyAiNames(await cancelAiNames());
+    } catch (cause) {
+      error = errorMessage(cause);
+    }
+  }
+
   async function remember(origin: string): Promise<void> {
     try {
       await rememberOrigin(origin);
@@ -229,6 +340,9 @@
   }
 
   onMount(() => {
+    void getAi()
+      .then((settings) => (ai = settings))
+      .catch(() => {});
     void getRules()
       .then((info) => {
         dedupe = info.rules.quitar_repetidos;
@@ -281,6 +395,8 @@
       if (result.status === 'renamed') {
         delete typed[result.id];
         delete marks[result.id];
+        delete aiNames[result.id];
+        delete aiFailed[result.id];
       }
     }
   }
@@ -409,6 +525,17 @@
     >
       <Icon name={busy === 'analyze' ? 'spinner' : 'label'} />{busy === 'analyze' ? 'Poniendo nombres…' : 'Poner nombres'}
     </button>
+    {#if aiOn}
+      <button
+        use:tip={"Pide nombres a la IA para los archivos marcados o con propuesta. No marca nada para aplicar"}
+        class="btn"
+        type="button"
+        onclick={() => void suggestAi()}
+        disabled={aiTargets.length === 0 || aiRunning || busy !== null}
+      >
+        <Icon name={aiRunning ? 'spinner' : 'sparkles'} />{aiRunning ? 'Sugiriendo…' : 'Sugerir con IA'}
+      </button>
+    {/if}
     {#if undo}
       <button use:tip={"Devuelve los archivos del último lote a sus nombres anteriores"}
         class="btn"
@@ -476,6 +603,34 @@
       {#if state.status === 'running'}
         <button class="btn btn-small" type="button" onclick={() => void stopIdentify()}>
           <Icon name="close" />Cancelar búsqueda
+        </button>
+      {/if}
+    </div>
+  {/if}
+
+  {#if queue.aiNames && queue.aiNames.status !== 'idle'}
+    {@const state = queue.aiNames}
+    <div
+      class={`banner ${state.status === 'running' ? 'banner-running' : state.status === 'done' ? 'banner-ok' : 'banner-warn'}`}
+      role="group"
+      aria-live="polite"
+      aria-label="Sugerencias con IA"
+    >
+      <p>
+        {state.status === 'running'
+          ? 'Sugiriendo nombres con IA'
+          : state.status === 'done'
+            ? 'Sugerencias con IA terminadas'
+            : state.status === 'cancelled'
+              ? 'Sugerencias con IA canceladas'
+              : 'Sugerencias con IA detenidas'}:
+        {state.done} de {state.total} · {formatPercent(state.progress)}{#if state.ok}
+          · {state.ok} con nombre{/if}
+      </p>
+      {#if state.message}<p>{state.message}</p>{/if}
+      {#if state.status === 'running'}
+        <button class="btn btn-small" type="button" onclick={() => void stopAi()}>
+          <Icon name="close" />Cancelar sugerencias
         </button>
       {/if}
     </div>
@@ -601,6 +756,7 @@
         <div class="list-scroll scroll-y" data-scroll-main>
         <ul class="rows">
           {#each shown as file (file.id)}
+            {@const aiRow = aiShown(file)}
             <li class="row" class:flag={flagged(file)}>
               <label class="check">
                 <input
@@ -618,13 +774,33 @@
                 </p>
                 <input
                   class="input"
+                  class:input-ai={aiRow !== null}
                   maxlength="300"
                   aria-label={`Nombre nuevo para ${file.name}.${file.ext}`}
                   value={nameOf(file)}
-                  oninput={(event) => (typed[file.id] = event.currentTarget.value)}
+                  aria-describedby={aiRow
+                    ? `ai-hint-${file.id}`
+                    : aiFailed[file.id]
+                      ? `ai-fail-${file.id}`
+                      : undefined}
+                  oninput={(event) => {
+                    typed[file.id] = event.currentTarget.value;
+                    delete aiNames[file.id];
+                    delete aiFailed[file.id];
+                  }}
                 />
                 <p class="meta">
                   <span class={`chip ${CHIP[file.status]}`} use:tip={nameStatusHint(file.status)}>{STATUS[file.status]}</span>
+                  {#if aiRow}
+                    <span class="chip chip-ai">IA · {aiLabel(aiRow.provider)}</span>
+                    <span class="sr-only" id={`ai-hint-${file.id}`}>
+                      Sugerido por IA ({aiLabel(aiRow.provider)}), revísalo
+                    </span>
+                  {:else if aiFailed[file.id]}
+                    <span class="chip chip-warn" role="status" id={`ai-fail-${file.id}`}>
+                      La IA no dio nombre: queda el de reglas
+                    </span>
+                  {/if}
                   {#if file.origin}<span class="chip" use:tip={"De dónde viene el nombre propuesto"}>{file.origin}</span>{/if}
                   {#if file.status === 'probable' && file.link}
                     <span class="chip chip-warn" use:tip={"El nombre sale de una búsqueda en YouTube y puede no ser exacto"}>Sugerencia de YouTube: revísala</span>
@@ -633,12 +809,17 @@
                     <span class="chip chip-failed" use:tip={"Otro archivo quedaría con el mismo nombre"}>Nombre repetido</span>
                   {/if}
                   <span class="faint">{file.reason}</span>
-                  {#if typed[file.id] !== undefined && typed[file.id] !== file.proposed}
+                  {#if aiNames[file.id] || aiFailed[file.id] || (typed[file.id] !== undefined && typed[file.id] !== file.proposed)}
                     <button use:tip={"Vuelve a los valores de siempre"}
                       class="btn btn-small"
                       type="button"
                       aria-label={`Restablecer ${file.name}.${file.ext}`}
-                      onclick={() => delete typed[file.id]}
+                      onclick={() => {
+                        delete typed[file.id];
+                        delete aiNames[file.id];
+                        delete aiFailed[file.id];
+                        delete marks[file.id];
+                      }}
                     >
                       <Icon name="undo" />Restablecer
                     </button>

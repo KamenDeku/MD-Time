@@ -415,6 +415,28 @@ export interface IdentifyState {
   message: string | null;
 }
 
+export interface AiNameResult {
+  id: string;
+  ai_name: string | null;
+  ai_error: string | null;
+  detail?: string | null;
+  provider: string;
+}
+
+export interface AiNamesState {
+  operation_id: string | null;
+  status: 'idle' | 'running' | 'done' | 'cancelled' | 'failed';
+  done: number;
+  total: number;
+  ok: number;
+  progress: number;
+  provider: string | null;
+  message: string | null;
+  results: AiNameResult[];
+}
+
+export type AiNamesRequest = { tracks: string[] } | { files: string[] };
+
 export interface UndoInfo {
   batch: string;
   count: number;
@@ -657,6 +679,53 @@ export function quitApp(): Promise<unknown> {
 
 export function getIntegrations(): Promise<Integrations> {
   return request<Integrations>('/api/integrations');
+}
+
+export interface AiProvider {
+  id: string;
+  label: string;
+  /** `null`: todavía no se comprobó (el GET no lanza ningún proceso). */
+  installed: boolean | null;
+  version: string;
+  reason: string;
+}
+
+export type AiRunner = 'auto' | 'native' | 'wsl';
+
+export interface AiSettings {
+  enabled: boolean;
+  provider: string;
+  model: string;
+  style_examples: boolean;
+  /** Aviso si `ia.json` no se pudo leer; la IA queda apagada. */
+  warning: string | null;
+  providers: AiProvider[];
+  windows: boolean;
+  runner?: AiRunner;
+  wsl_distro?: string;
+  wsl_distros?: string[];
+}
+
+export interface AiUpdate {
+  enabled?: boolean;
+  provider?: string;
+  model?: string;
+  style_examples?: boolean;
+  runner?: AiRunner;
+  wsl_distro?: string;
+}
+
+export function getAi(): Promise<AiSettings> {
+  return request<AiSettings>('/api/ai');
+}
+
+export function putAi(change: AiUpdate): Promise<AiSettings> {
+  return request<AiSettings>('/api/ai', jsonBody('PUT', change));
+}
+
+/** Vuelve a comprobar los CLIs (y, en Windows, las distros de WSL). */
+export function checkAi(): Promise<AiSettings> {
+  return request<AiSettings>('/api/ai/check', jsonBody('POST', {}));
 }
 
 export function getSettings(): Promise<Settings> {
@@ -990,6 +1059,18 @@ export function identifyState(): Promise<IdentifyState> {
 
 export function cancelIdentify(): Promise<IdentifyState> {
   return request<IdentifyState>('/api/names/identify/cancel', jsonBody('POST', {}));
+}
+
+export function startAiNames(body: AiNamesRequest): Promise<AiNamesState> {
+  return request<AiNamesState>('/api/names/ai', jsonBody('POST', body));
+}
+
+export function aiNamesState(): Promise<AiNamesState> {
+  return request<AiNamesState>('/api/names/ai');
+}
+
+export function cancelAiNames(): Promise<AiNamesState> {
+  return request<AiNamesState>('/api/names/ai/cancel', jsonBody('POST', {}));
 }
 
 export function rememberOrigin(origin: string): Promise<RulesInfo> {

@@ -29,16 +29,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import (
-    archivos, catalog, desktop, downloads, enuso, exports, favoritos, flac, folders, genres, identify, local, locations, media,
+    ai_names, archivos, catalog, desktop, downloads, enuso, exports, favoritos, flac, folders, genres, identify, local, locations, media,
     musicout, naming, recommend, safety, suggestions,
 )
 from .channels import AvatarCache
 from .cookies import MAX_BYTES as COOKIES_MAX_BYTES
 from .cookies import Cookies, CookieError, NotSaved
+from . import config as config_module
 from .config import PORT, PUBLIC_PORT, allowed_origins, check_data_dir
 from .db import Database, utc_now
 from .jobs import EventBus, JobManager
@@ -51,7 +52,9 @@ BODY_METHODS = {"POST", "PUT", "PATCH"}
 MAX_JSON_BYTES = safety.MAX_JSON_BYTES
 COVER_TYPES = ("image/jpeg", "image/png", "image/webp")
 COOKIES_TYPE = ("application/octet-stream",)
-NO_STORE_PATHS = {"/api/cookies", "/api/integrations", "/api/folders/check"}
+AI_ORIGIN_PATHS = {"/api/ai", "/api/ai/check", "/api/names/ai", "/api/names/ai/cancel"}
+AI_MAX_BYTES = 64 * 1024
+NO_STORE_PATHS = {"/api/ai", "/api/ai/check", "/api/cookies", "/api/integrations", "/api/folders/check"}
 
 # H12: el HTML servido no ejecuta nada ajeno; solo las miniaturas vienen de fuera.
 CONTENT_SECURITY_POLICY = (
@@ -92,6 +95,7 @@ class AppContext:
         searcher=None,
         thumbnail_fetcher=None,
         mix_reader=None,
+        ai_provider_factory=None,
     ) -> None:
         self.data_dir = Path(data_dir).expanduser()
         self.bus = EventBus()
@@ -116,6 +120,10 @@ class AppContext:
         self.searcher = searcher or downloads.search_youtube
         self._identifier: Optional[identify.Identifier] = None
         self.mix_reader = mix_reader or downloads.read_mix
+        self._ai_factory = ai_provider_factory or self._default_ai_provider
+        self._ai_runner: Optional[ai_names.AiRunner] = None
+        self._ai_status: dict[str, tuple[tuple, ai_names.Availability]] = {}
+        self.ai_lock = threading.Lock()
         self._recommender: Optional[recommend.Recommender] = None
         self.thumbnail_fetcher = thumbnail_fetcher or downloads.fetch_thumbnail
         self._flac: Optional[flac.FlacService] = None
@@ -167,6 +175,37 @@ class AppContext:
         if self._identifier is None:
             self._identifier = identify.Identifier(self.db, self.bus, self.searcher, self._engine)
         return self._identifier
+
+    # -- sugerencias con IA -----------------------------------------------------------------
+    @staticmethod
+    def _default_ai_provider(cfg: dict):
+        return ai_names.make_provider(cfg["provider"], cfg["model"], cfg["runner"], cfg["wsl_distro"])
+
+    @property
+    def ai_runner(self) -> ai_names.AiRunner:
+        if self._ai_runner is None:
+            self._ai_runner = ai_names.AiRunner(self.db, self.bus, self._engine)
+        return self._ai_runner
+
+    def ai_config(self) -> tuple[dict, Optional[str]]:
+        return config_module.load_ai_config(ai_names.PROVIDERS)
+
+    def ai_provider(self, cfg: dict, provider_id: Optional[str] = None):
+        return self._ai_factory({**cfg, "provider": provider_id or cfg["provider"]})
+
+    def ai_availability(self, cfg: dict, provider_id: str, force: bool = False) -> Optional[ai_names.Availability]:
+        """Estado guardado en memoria; solo se vuelve a comprobar (subprocesos) con ``force`` o si no hay."""
+        key = (cfg["model"], cfg["runner"], cfg["wsl_distro"])
+        with self.ai_lock:
+            cached = self._ai_status.get(provider_id)
+        if cached and cached[0] == key and not force:
+            return cached[1]
+        if not force:
+            return None
+        found = self.ai_provider(cfg, provider_id).available()
+        with self.ai_lock:
+            self._ai_status[provider_id] = (key, found)
+        return found
 
     @property
     def recommender(self) -> recommend.Recommender:
@@ -243,6 +282,8 @@ class AppContext:
             self._db.bloquear()
         if self._identifier is not None:
             self._identifier.close()
+        if self._ai_runner is not None:
+            self._ai_runner.close()
         if self._recommender is not None:
             self._recommender.close()
         if self._jobs is not None:
@@ -450,6 +491,30 @@ class IdentifyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     ids: list[str] = Field(min_length=1, max_length=safety.MAX_JOB_ITEMS)
+
+
+class AiSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: Optional[bool] = None
+    provider: Optional[str] = Field(None, max_length=32)
+    model: Optional[str] = Field(None, max_length=64)
+    style_examples: Optional[bool] = None
+    runner: Optional[str] = Field(None, max_length=8)
+    wsl_distro: Optional[str] = Field(None, max_length=64)
+
+
+class AiNamesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tracks: Optional[list[str]] = Field(None, min_length=1, max_length=ai_names.MAX_OPERATION_ITEMS)
+    files: Optional[list[str]] = Field(None, min_length=1, max_length=ai_names.MAX_OPERATION_ITEMS)
+
+    @model_validator(mode="after")
+    def _one(self) -> "AiNamesRequest":
+        if (self.tracks is None) == (self.files is None):
+            raise ValueError("Manda tracks o files, solo uno.")
+        return self
 
 
 class OriginRule(BaseModel):
@@ -1180,6 +1245,102 @@ def build_router(ctx: AppContext) -> APIRouter:
             store_rules(rules)
         return rules_payload()
 
+    # -- sugerencias de nombre con IA (opcional, apagada por omisión) -------------------------------
+    def ai_payload() -> dict:
+        cfg, warning = ctx.ai_config()
+        windows = ai_names._is_windows()
+        providers = []
+        for provider_id, cls in ai_names.PROVIDERS.items():
+            found = ctx.ai_availability(cfg, provider_id)
+            providers.append({
+                "id": provider_id, "label": cls.label,
+                "installed": found.installed if found else None,
+                "version": found.version if found else "",
+                "reason": found.reason if found else "sin comprobar",
+            })
+        payload = {
+            "enabled": cfg["enabled"], "provider": cfg["provider"], "model": cfg["model"],
+            "style_examples": cfg["style_examples"], "warning": warning, "providers": providers,
+            "windows": windows,
+        }
+        if windows:
+            payload.update(runner=cfg["runner"], wsl_distro=cfg["wsl_distro"],
+                           wsl_distros=ai_names.cached_wsl_distros())
+        return payload
+
+    @router.get("/ai")
+    def get_ai() -> dict:
+        return ai_payload()
+
+    @router.put("/ai")
+    def put_ai(payload: AiSettings) -> dict:
+        cfg, _ = ctx.ai_config()
+        cfg.update(payload.model_dump(exclude_none=True))
+        try:
+            config_module.save_ai_config(cfg, ai_names.PROVIDERS)
+        except ValueError:
+            raise safety.bad_request("invalid_request", "Los ajustes de IA no son válidos.") from None
+        except OSError:
+            raise ApiError(500, "ai_not_saved", "MD-Time no pudo guardar los ajustes de IA.") from None
+        return ai_payload()
+
+    @router.post("/ai/check")
+    def check_ai(payload: EmptyRequest) -> dict:
+        """«Comprobar»: acción explícita; sí vuelve a llamar a ``wsl.exe`` y a los CLIs."""
+        cfg, _ = ctx.ai_config()
+        if ai_names._is_windows():
+            ai_names.list_wsl_distros()
+        for provider_id in ai_names.PROVIDERS:
+            ctx.ai_availability(cfg, provider_id, force=True)
+        return ai_payload()
+
+    @router.post("/names/ai", status_code=202)
+    def ai_names_start(payload: AiNamesRequest) -> dict:
+        cfg, _ = ctx.ai_config()
+        if not cfg["enabled"]:
+            raise ApiError(409, "ai_disabled", "Las sugerencias con IA están apagadas en Ajustes.")
+        if ctx.ai_runner.state()["status"] == "running":
+            raise ApiError(409, "conflict", "Ya hay una operación de IA en marcha.")
+        rules, _ = naming.load_rules(ctx.data_dir)
+        engine = naming.Engine(rules)
+        rows: list[tuple[str, dict]] = []
+        if payload.tracks is not None:
+            for track_id in dict.fromkeys(payload.tracks):
+                track = _get_track(ctx, track_id)
+                proposal = engine.propose(naming.Signals(
+                    title=track["title"], channel=track["channel"] or "",
+                    channel_url=track["channel_url"] or "", artist=track["artist"] or "",
+                    tags=tuple(json.loads(track["tags"] or "[]")), description=track["description"] or "",
+                ))
+                rows.append((track["id"], {
+                    "title": track["title"], "channel": track["channel"], "artist": track["artist"],
+                    "tags": json.loads(track["tags"] or "[]"),
+                    "rule_name": safety.sanitize_file_name(proposal.name), "rule_origin": proposal.origin or "",
+                }))
+        else:
+            for file_id, stem in ctx.renamer.known_stems(payload.files or []):
+                proposal = engine.propose(naming.Signals(title=stem))
+                rows.append((file_id, {
+                    "title": stem, "rule_name": safety.sanitize_file_name(proposal.name),
+                    "rule_origin": proposal.origin or "",
+                }))
+            if not rows:
+                raise ApiError(409, "conflict", "Analiza la carpeta de nuevo.")
+        provider = ctx.ai_provider(cfg)
+        found = provider.available() if provider is not None else None
+        if found is None or not found.installed:
+            reason = found.reason if found else "proveedor desconocido"
+            raise ApiError(409, "ai_unavailable", f"No puedo usar {provider.label if provider else 'la IA'}: {reason}.")
+        return ctx.ai_runner.start(provider, rows, cfg["style_examples"])
+
+    @router.get("/names/ai")
+    def ai_names_state() -> dict:
+        return ctx.ai_runner.state()
+
+    @router.post("/names/ai/cancel", status_code=202)
+    def ai_names_cancel(payload: EmptyRequest) -> dict:
+        return ctx.ai_runner.cancel()
+
     @router.post("/names/identify", status_code=202)
     def identify_names(payload: IdentifyRequest) -> dict:
         stems = ctx.renamer.stems(payload.ids)
@@ -1770,7 +1931,8 @@ def register_security_middleware(app: FastAPI) -> None:
             return secure_headers(_error(403, "bad_origin", "La petición viene de otra web."))
         ctx = request.app.state.ctx
         # Salir o cambiar de carpetas: como las cookies, solo la propia página.
-        needs_origin = is_cookies or (ctx.desktop is not None and path in desktop.POSTS)
+        is_ai = path in AI_ORIGIN_PATHS and request.method in {"PUT", "POST"}
+        needs_origin = is_cookies or is_ai or (ctx.desktop is not None and path in desktop.POSTS)
         if ctx.restarting and path.startswith("/api/") and request.method in CHANGING_METHODS:
             return secure_headers(_error(503, "restarting", "MD-Time se está reiniciando."))
         # Tras suspender el equipo, antes de cambiar nada se comprueba que la biblioteca sigue siendo nuestra.
@@ -1822,14 +1984,14 @@ def register_security_middleware(app: FastAPI) -> None:
             except ValueError:
                 length = safety.MAX_COVER_BYTES + 1
             limit = (
-                COOKIES_MAX_BYTES if is_cookies
+                AI_MAX_BYTES if is_ai else COOKIES_MAX_BYTES if is_cookies
                 else safety.MAX_COVER_BYTES if is_cover else MAX_JSON_BYTES
             )
             if is_cookies and request.method == "DELETE" and length:
                 return secure_headers(_error(422, "invalid_request", "Esta petición no lleva cuerpo."))
             if length > limit:
                 return secure_headers(
-                    _error(422, "invalid_request", f"El cuerpo supera {limit // 1024**2} MB.")
+                    _error(422, "invalid_request", f"El cuerpo supera {limit // 1024**2} MB." if limit >= 1024**2 else f"El cuerpo supera {limit // 1024} KB.")
                 )
         try:
             response = await call_next(request)

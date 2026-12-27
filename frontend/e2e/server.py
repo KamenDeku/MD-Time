@@ -38,6 +38,7 @@ import uvicorn
 from yt_dlp.utils import DownloadCancelled
 
 from app import downloads
+from app import ai_names
 from app.jobs import DownloadResult
 from app.main import create_app
 from app.safety import ApiError, MediaInfo
@@ -174,6 +175,30 @@ def make_local(folder: Path) -> Path:
     return folder
 
 
+def make_ai_provider(provider_id: str):
+    """Proveedor de IA falso: Copilot instalado, Claude sin instalar (para probar ambos estados)."""
+
+    class FakeProvider:
+        id = provider_id
+        label = "Claude Code" if provider_id == "claude" else "GitHub Copilot CLI"
+
+        def available(self) -> ai_names.Availability:
+            if provider_id == "copilot":
+                return ai_names.Availability(True, "1.0-falso", "")
+            return ai_names.Availability(False, "", "no encontrado")
+
+        def suggest(self, items, style, deadline):
+            # «IA-FALLA» en el título o nombre de archivo fuerza un fallo de fila determinista.
+            return [
+                ai_names.AiResult(item.key, None, "failed")
+                if "IA-FALLA" in item.title
+                else ai_names.AiResult(item.key, f"{item.title} - IA", None)
+                for item in items
+            ]
+
+    return FakeProvider()
+
+
 def make_downloader(data_dir: Path):
     def download(spec, report, cancel, find_existing) -> DownloadResult:
         video_id = _param(spec.url, "v")
@@ -245,6 +270,7 @@ def main() -> None:
             searcher=searcher,
             thumbnail_fetcher=thumbnail_fetcher,
             local_dir=make_local(data_dir / "mi-musica"),
+            ai_provider_factory=lambda cfg: make_ai_provider(cfg["provider"]),
         )
         # El SSE abierto no debe retrasar el apagado.
         uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning",

@@ -18,3 +18,10 @@ frontend/playwright-report/
 .env.*
 # Notas internas de los agentes: solo en este equipo.
 /.opencode/tasks/
+
+# Caché local de direnv y del lock de tareas programadas: por equipo, no se versiona.
+.direnv/
+.claude/scheduled_tasks.lock
+
+# Elección de IA del usuario: vive en la carpeta privada; por si apuntan MUSICA_PRIVADO al repo.
+ia.json

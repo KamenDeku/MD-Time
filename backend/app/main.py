@@ -62,6 +62,7 @@ def create_app(
     thumbnail_fetcher=None,
     cookies=None,
     mix_reader=None,
+    ai_provider_factory=None,
 ) -> FastAPI:
     app = FastAPI(
         title="MD-Time",
@@ -81,6 +82,7 @@ def create_app(
         thumbnail_fetcher=thumbnail_fetcher,
         cookies=cookies,
         mix_reader=mix_reader,
+        ai_provider_factory=ai_provider_factory,
     )
     app.state.ctx = ctx
 

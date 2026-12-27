@@ -2,19 +2,23 @@
   import Icon from './Icon.svelte';
   import { fit } from '../lib/fit';
   import { tip } from '../lib/tooltip';
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import {
     AUDIO_FORMATS,
     VIDEO_FORMATS,
+    cancelAiNames,
     createExport,
     deleteTrack as removeTrack,
     MAX_JOB_ITEMS,
     errorMessage,
     fillGenres,
+    getAi,
     listTracks,
     patchTrack,
     proposeNames,
     showInFolder,
+    type AiNameResult,
+    type AiSettings,
     type ExportFormat,
     type ExportRequest,
     type GenresFillResult,
@@ -22,7 +26,7 @@
     type TrackKind,
     type TrackProposal,
   } from '../lib/api';
-  import { formatDate, formatDuration } from '../lib/format';
+  import { formatDate, formatDuration, formatPercent } from '../lib/format';
   import { queue } from '../lib/queue.svelte';
   import { recommend } from '../lib/recommend.svelte';
   import ChannelBadge from './ChannelBadge.svelte';
@@ -86,6 +90,15 @@
   /** Solo lo que escribió el usuario; el resto sigue la propuesta. */
   let typedNames = $state<Record<string, string>>({});
   let proposing = $state(false);
+
+  const AI_MAX = 40; // límite del servidor por operación
+  let ai = $state<AiSettings | null>(null);
+  let aiNames = $state<Record<string, { name: string; provider: string }>>({});
+  let aiFailed = $state<Record<string, boolean>>({});
+  let aiTrackedOp: string | null = null;
+  let aiSeen = new Set<string>();
+  let aiOn = $derived(Boolean(ai?.enabled));
+  let aiRunning = $derived(queue.aiNames?.status === 'running');
 
   let lastPicked: string | null = null;
   let barHeight = $state(0);
@@ -156,6 +169,12 @@
         ? 'Elige al menos un formato.'
         : '',
   );
+  let aiTargets = $derived(
+    (selectedCount > 0
+      ? selectedTracks.map((track) => track.id)
+      : Object.keys(proposals).filter((id) => tracks.some((track) => track.id === id))
+    ).slice(0, AI_MAX),
+  );
 
   /** En pantallas estrechas caben menos chips de género por fila. */
   let narrow = $state(false);
@@ -166,6 +185,9 @@
 
   onMount(() => {
     void load();
+    void getAi()
+      .then((settings) => (ai = settings))
+      .catch(() => {});
     const query = window.matchMedia('(max-width: 600px)');
     narrow = query.matches;
     const onChange = (event: MediaQueryListEvent) => (narrow = event.matches);
@@ -235,6 +257,17 @@
       title: 'Busca en YouTube música parecida. Solo muestra links: no descarga nada',
       onSelect: () => recommend.request({ scope: 'library', id: null, label: 'toda la biblioteca' }),
     },
+    ...(aiOn
+      ? [
+          {
+            id: 'ai',
+            label: 'Sugerir con IA',
+            icon: 'sparkles' as const,
+            title: 'Pide nombres a la IA para las pistas marcadas o con propuesta',
+            onSelect: () => void suggestAi(),
+          },
+        ]
+      : []),
   ]);
 
   onDestroy(() => {
@@ -521,9 +554,105 @@
     }
   }
 
+  function aiLabel(provider: string): string {
+    const found = ai?.providers.find((item) => item.id === provider);
+    if (found) {
+      return found.label;
+    }
+    return provider === 'claude'
+      ? 'Claude Code'
+      : provider === 'copilot'
+        ? 'GitHub Copilot CLI'
+        : provider;
+  }
+
+  /** Sugerencia de IA visible: si el usuario escribió, el valor ya es suyo. */
+  function aiShown(trackId: string): { name: string; provider: string } | null {
+    return typedNames[trackId] === undefined ? (aiNames[trackId] ?? null) : null;
+  }
+
   function fileName(trackId: string): string {
     const proposal = proposals[trackId];
-    return typedNames[trackId] ?? (proposal?.origin ? proposal.proposed : '');
+    return (
+      typedNames[trackId] ??
+      aiNames[trackId]?.name ??
+      (proposal?.origin ? proposal.proposed : '')
+    );
+  }
+
+  function ingestAi(results: AiNameResult[]): void {
+    for (const result of results) {
+      const key = `${result.id}\0${result.ai_name ?? ''}\0${result.ai_error ?? ''}`;
+      if (aiSeen.has(key)) {
+        continue;
+      }
+      aiSeen.add(key);
+      if (result.ai_name) {
+        aiNames[result.id] = { name: result.ai_name, provider: result.provider };
+        delete aiFailed[result.id];
+        delete typedNames[result.id];
+      } else {
+        delete aiNames[result.id];
+        delete typedNames[result.id];
+        aiFailed[result.id] = true;
+      }
+    }
+  }
+
+  function trackAi(operationId: string | null): void {
+    if (!operationId || aiTrackedOp === operationId) {
+      return;
+    }
+    aiTrackedOp = operationId;
+    aiSeen = new Set();
+    const current = queue.aiNames;
+    if (current?.operation_id === operationId) {
+      ingestAi(current.results);
+    }
+  }
+
+  // Resultados de la operación en curso: se procesan una vez aunque el SSE y el POST se crucen.
+  $effect(() => {
+    const state = queue.aiNames;
+    if (!state?.operation_id) {
+      return;
+    }
+    untrack(() => {
+      if (state.operation_id !== aiTrackedOp) {
+        if (state.status !== 'running') {
+          return;
+        }
+        aiTrackedOp = state.operation_id;
+        aiSeen = new Set();
+      }
+      ingestAi(state.results);
+    });
+  });
+
+  async function suggestAi(): Promise<void> {
+    const ids = aiTargets;
+    if (ids.length === 0) {
+      return;
+    }
+    exportError = null;
+    for (const id of ids) {
+      delete aiFailed[id];
+      delete aiNames[id];
+    }
+    try {
+      const started = await queue.startAiNames({ tracks: ids });
+      trackAi(started.operation_id);
+    } catch (cause) {
+      exportError = errorMessage(cause);
+    }
+  }
+
+  async function stopAi(): Promise<void> {
+    try {
+      queue.applyAiNames(await cancelAiNames());
+    } catch (cause) {
+      exportError = errorMessage(cause);
+    }
   }
 
   async function propose(ids: string[]): Promise<void> {
@@ -630,25 +759,52 @@
           reemplazan un archivo.
         </p>
 
-        {#if exportTracks.some((track) => proposals[track.id])}
+        {#if exportTracks.some((track) => proposals[track.id] || aiNames[track.id] || aiFailed[track.id])}
           <ul class="names">
-            {#each exportTracks.filter((track) => proposals[track.id]) as track (track.id)}
+            {#each exportTracks.filter((track) => proposals[track.id] || aiNames[track.id] || aiFailed[track.id]) as track (track.id)}
+              {@const shown = aiShown(track.id)}
               <li>
                 <div class="field">
                   <label for={`name-${track.id}`}>Nombre para «{track.title}»</label>
                   <input
                     id={`name-${track.id}`}
                     class="input"
+                    class:input-ai={shown !== null}
                     maxlength="300"
                     placeholder="Sin propuesta: nombre de siempre"
                     value={fileName(track.id)}
-                    oninput={(event) => (typedNames[track.id] = event.currentTarget.value)}
+                    aria-describedby={shown
+                      ? `ai-hint-${track.id}`
+                      : aiFailed[track.id]
+                        ? `ai-fail-${track.id}`
+                        : undefined}
+                    oninput={(event) => {
+                      typedNames[track.id] = event.currentTarget.value;
+                      delete aiNames[track.id];
+                      delete aiFailed[track.id];
+                    }}
                   />
+                  {#if shown}
+                    <div class="ai-meta">
+                      <span class="chip chip-ai">IA · {aiLabel(shown.provider)}</span>
+                      <span class="sr-only" id={`ai-hint-${track.id}`}>
+                        Sugerido por IA ({aiLabel(shown.provider)}), revísalo
+                      </span>
+                    </div>
+                  {:else if aiFailed[track.id]}
+                    <div class="ai-meta">
+                      <span class="chip chip-warn" role="status" id={`ai-fail-${track.id}`}>
+                        La IA no dio nombre: queda el de reglas
+                      </span>
+                    </div>
+                  {/if}
                 </div>
-                <RememberChannel
-                  source={proposals[track.id]}
-                  onSaved={() => void propose(Object.keys(proposals))}
-                />
+                {#if proposals[track.id]}
+                  <RememberChannel
+                    source={proposals[track.id]}
+                    onSaved={() => void propose(Object.keys(proposals))}
+                  />
+                {/if}
               </li>
             {/each}
           </ul>
@@ -671,6 +827,34 @@
 
   {#if notice}
     <div class="banner banner-ok" role="status">{notice}</div>
+  {/if}
+
+  {#if queue.aiNames && queue.aiNames.status !== 'idle'}
+    {@const state = queue.aiNames}
+    <div
+      class={`banner ${state.status === 'running' ? 'banner-running' : state.status === 'done' ? 'banner-ok' : 'banner-warn'}`}
+      role="group"
+      aria-live="polite"
+      aria-label="Sugerencias con IA"
+    >
+      <p>
+        {state.status === 'running'
+          ? 'Sugiriendo nombres con IA'
+          : state.status === 'done'
+            ? 'Sugerencias con IA terminadas'
+            : state.status === 'cancelled'
+              ? 'Sugerencias con IA canceladas'
+              : 'Sugerencias con IA detenidas'}:
+        {state.done} de {state.total} · {formatPercent(state.progress)}{#if state.ok}
+          · {state.ok} con nombre{/if}
+      </p>
+      {#if state.message}<p>{state.message}</p>{/if}
+      {#if state.status === 'running'}
+        <button class="btn btn-small" type="button" onclick={() => void stopAi()}>
+          <Icon name="close" />Cancelar sugerencias
+        </button>
+      {/if}
+    </div>
   {/if}
 
   {#if error}
@@ -787,6 +971,17 @@
             >
               <Icon name={proposing ? 'spinner' : 'rename'} />{proposing ? 'Proponiendo…' : 'Proponer nombres'}
             </button>
+            {#if aiOn}
+              <button
+                class="btn btn-small"
+                type="button"
+                use:tip={"Pide nombres a la IA para las pistas marcadas o con propuesta. Revísalos antes de exportar"}
+                onclick={() => void suggestAi()}
+                disabled={aiTargets.length === 0 || aiRunning}
+              >
+                <Icon name={aiRunning ? 'spinner' : 'sparkles'} />{aiRunning ? 'Sugiriendo…' : 'Sugerir con IA'}
+              </button>
+            {/if}
           </div>
           {:else if selectedCount === 0}
             <div class="sel-actions">
@@ -1803,5 +1998,13 @@
     font-size: var(--fs-xs);
     font-weight: 400;
     color: var(--text-muted);
+  }
+
+  .ai-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: var(--fs-xs);
   }
 </style>

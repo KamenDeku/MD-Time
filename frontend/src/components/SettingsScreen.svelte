@@ -6,11 +6,17 @@
   import {
     ApiError,
     COOKIES_MAX_BYTES,
+    checkAi,
     checkFolders,
     checkUpdate,
     deleteCookies,
     errorMessage,
+    getAi,
+    putAi,
     saveCookies,
+    type AiProvider,
+    type AiSettings,
+    type AiUpdate,
     type FolderCheck,
     type FoldersChecked,
     type Integrations,
@@ -124,9 +130,141 @@
 
   onMount(() => {
     void runCheck();
+    void loadAi();
     return () => {
       lastRun++; // si se sale de Ajustes, el resultado tardío se ignora
+      aiRun++;
     };
+  });
+
+  // -- Sugerencias con IA (opcional, apagada por omisión) ----------------------------------------
+
+  let ai = $state<AiSettings | null>(null);
+  let aiLoading = $state(true);
+  let aiLoadError = $state<string | null>(null);
+  let aiBusy = $state(false);
+  let aiChecking = $state(false);
+  let aiError = $state<string | null>(null);
+  let aiNotice = $state<string | null>(null);
+  let aiRun = 0;
+
+  async function loadAi(): Promise<void> {
+    const run = ++aiRun;
+    aiLoading = true;
+    aiLoadError = null;
+    try {
+      const result = await getAi();
+      if (run === aiRun) {
+        ai = result;
+      }
+    } catch (cause) {
+      if (run === aiRun) {
+        aiLoadError = errorMessage(cause);
+      }
+    } finally {
+      if (run === aiRun) {
+        aiLoading = false;
+      }
+    }
+  }
+
+  /** Guarda un cambio al momento y deja el estado que devuelva el servidor. */
+  async function saveAi(change: AiUpdate): Promise<void> {
+    if (!ai || aiBusy) {
+      return;
+    }
+    const before = ai;
+    ai = { ...ai, ...change };
+    aiBusy = true;
+    aiError = null;
+    aiNotice = null;
+    try {
+      ai = await putAi(change);
+      aiNotice = 'Cambios guardados.';
+    } catch (cause) {
+      ai = before;
+      aiError = errorMessage(cause);
+    } finally {
+      aiBusy = false;
+    }
+  }
+
+  async function runAiCheck(): Promise<void> {
+    if (aiChecking || !ai) {
+      return;
+    }
+    aiChecking = true;
+    aiError = null;
+    aiNotice = null;
+    try {
+      ai = await checkAi();
+      aiNotice = 'Estado comprobado.';
+    } catch (cause) {
+      aiError = errorMessage(cause);
+    } finally {
+      aiChecking = false;
+    }
+  }
+
+  const AI_MODEL_RE = /^[A-Za-z0-9._:-]{0,64}$/;
+  const AI_DISTRO_RE = /^[A-Za-z0-9._-]{1,64}$/;
+
+  function saveModel(event: Event): void {
+    const value = (event.currentTarget as HTMLInputElement).value.trim();
+    if (!AI_MODEL_RE.test(value)) {
+      aiError = 'El modelo solo admite letras, números y . _ : - (hasta 64 caracteres).';
+      return;
+    }
+    if (value !== (ai?.model ?? '')) {
+      void saveAi({ model: value });
+    }
+  }
+
+  function saveWslDistro(event: Event): void {
+    const raw = (event.currentTarget as HTMLInputElement | HTMLSelectElement).value.trim();
+    if (raw !== '' && !AI_DISTRO_RE.test(raw)) {
+      aiError = 'El nombre de la distro solo admite letras, números y . _ - (hasta 64 caracteres).';
+      return;
+    }
+    if (raw !== (ai?.wsl_distro ?? '')) {
+      void saveAi({ wsl_distro: raw });
+    }
+  }
+
+  function providerStatus(provider: AiProvider): { tone: Tone; text: string; detail: string } {
+    if (provider.installed === true) {
+      return { tone: 'ok', text: 'Instalado', detail: provider.version ? `versión ${provider.version}` : '' };
+    }
+    if (provider.installed === false) {
+      return { tone: 'warn', text: 'No instalado', detail: provider.reason };
+    }
+    return { tone: 'neutral', text: 'Sin comprobar', detail: 'Pulsa «Comprobar» para ver si está.' };
+  }
+
+  let noAiProvider = $derived(
+    ai !== null && ai.providers.length > 0 && ai.providers.every((provider) => provider.installed === false),
+  );
+
+  let aiBadge = $derived.by((): Badge | null => {
+    if (aiLoading) {
+      return { tone: 'neutral', icon: null, text: 'Consultando…' };
+    }
+    if (!ai) {
+      return null;
+    }
+    if (aiChecking) {
+      return { tone: 'neutral', icon: null, text: 'Comprobando…' };
+    }
+    if (!ai.enabled) {
+      return { tone: 'neutral', icon: null, text: 'Apagada' };
+    }
+    return { tone: 'ok', icon: 'check', text: 'Encendida' };
+  });
+
+  let distroOptions = $derived.by((): string[] => {
+    const listed = ai?.wsl_distros ?? [];
+    const current = ai?.wsl_distro ?? '';
+    return current && !listed.includes(current) ? [current, ...listed] : listed;
   });
 
   const FOLDER_INFO: Record<
@@ -580,6 +718,240 @@
       </details>
       {/if}
     </section>
+
+    <section class="panel settings-block scroll-y ai-block" data-scroll-main aria-labelledby="ai-heading">
+      <div class="block-head">
+        <h2 id="ai-heading"><Icon name="scan" />Sugerencias con IA</h2>
+        <div class="head-status">
+          {#if aiBadge}
+            <p class="badge tone-{aiBadge.tone}" role="status" data-testid="ai-status">
+              {#if aiBadge.icon}<Icon name={aiBadge.icon} size={16} />{/if}
+              <span>{aiBadge.text}</span>
+            </p>
+          {/if}
+          <button
+            class="btn btn-small"
+            type="button"
+            disabled={aiChecking || aiLoading || !ai}
+            onclick={() => void runAiCheck()}
+          >
+            <Icon name={aiChecking ? 'spinner' : 'reload'} />{aiChecking ? 'Comprobando…' : 'Comprobar'}
+          </button>
+        </div>
+      </div>
+      <p>
+        Segunda opinión de un CLI que ya tengas instalado. <strong>Apagada por omisión:</strong> solo
+        se usa cuando pulsas «Sugerir con IA» en Biblioteca o Nombres.
+      </p>
+      {#if aiNotice}
+        <p class="result" role="status">
+          <Icon name="check" size={16} />
+          <span>{aiNotice}</span>
+        </p>
+      {/if}
+      {#if aiError}<p class="error-text" role="alert">{aiError}</p>{/if}
+
+      {#if aiLoading && !ai}
+        <p class="muted" role="status"><Icon name="spinner" size={16} /> Consultando…</p>
+      {:else if !ai}
+        <div class="banner banner-danger" role="alert">
+          <p>No se pudieron consultar los ajustes de IA. {aiLoadError ?? ''}</p>
+          <div>
+            <button class="btn btn-small" type="button" onclick={() => void loadAi()}>
+              <Icon name="reload" />Reintentar
+            </button>
+          </div>
+        </div>
+      {:else}
+        {#if ai.warning}
+          <div class="banner banner-warn" role="status"><p>{ai.warning}</p></div>
+        {/if}
+
+        <label class="check">
+          <input
+            type="checkbox"
+            name="ai-enabled"
+            autocomplete="off"
+            checked={ai.enabled}
+            disabled={aiBusy}
+            onchange={(event) => void saveAi({ enabled: event.currentTarget.checked })}
+          />
+          <span>Activar sugerencias con IA</span>
+        </label>
+
+        <fieldset class="ai-group">
+          <legend>Proveedor</legend>
+          {#each ai.providers as provider (provider.id)}
+            {@const status = providerStatus(provider)}
+            <div class="ai-provider" class:is-disabled={provider.installed === false}>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="ai-provider"
+                  value={provider.id}
+                  checked={ai.provider === provider.id}
+                  disabled={aiBusy || provider.installed === false}
+                  aria-describedby={`ai-provider-${provider.id}-estado`}
+                  onchange={() => void saveAi({ provider: provider.id })}
+                />
+                <span>{provider.label}</span>
+              </label>
+              <p id={`ai-provider-${provider.id}-estado`} class="ai-provider-state">
+                <span class="badge tone-{status.tone}">{status.text}</span>
+                {#if status.detail}<span class="muted">{status.detail}</span>{/if}
+              </p>
+            </div>
+          {/each}
+        </fieldset>
+
+        {#if noAiProvider}
+          <div class="banner banner-warn" role="status">
+            {#if folders?.docker}
+              <p class="banner-title">No disponible en Docker</p>
+              <p>Los CLIs de IA no vienen en la imagen de MD-Time. Se usan solo si ya están instalados en tu equipo.</p>
+            {:else}
+              <p class="banner-title">No hay ningún proveedor instalado</p>
+              <p>Instala Claude Code o GitHub Copilot CLI y pulsa «Comprobar».</p>
+            {/if}
+          </div>
+        {/if}
+
+        <div class="field">
+          <label for="ai-model">Modelo (opcional)</label>
+          <input
+            id="ai-model"
+            name="ai-model"
+            class="input"
+            type="text"
+            maxlength="64"
+            spellcheck="false"
+            autocapitalize="off"
+            autocomplete="off"
+            value={ai.model}
+            disabled={aiBusy}
+            aria-describedby="ai-model-help"
+            onchange={saveModel}
+          />
+          <p id="ai-model-help" class="muted">Vacío = el que use tu CLI. Solo letras, números y . _ : -</p>
+        </div>
+
+        <div class="ai-examples">
+          <label class="check">
+            <input
+              type="checkbox"
+              name="ai-style-examples"
+              autocomplete="off"
+              checked={ai.style_examples}
+              disabled={aiBusy}
+              onchange={(event) => void saveAi({ style_examples: event.currentTarget.checked })}
+              aria-describedby="ai-examples-help"
+            />
+            <span>Mandar hasta 10 nombres de mi biblioteca como ejemplo</span>
+          </label>
+          <p id="ai-examples-help" class="muted">
+            Solo el texto de nombres ya aplicados por MD-Time, sin carpetas, sin sus canciones y
+            sin el resto de tu biblioteca; sirven para copiar tu formato.
+          </p>
+        </div>
+
+        {#if ai.windows}
+          <div class="ai-windows">
+            <fieldset class="ai-group">
+              <legend>Dónde están instaladas</legend>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="ai-runner"
+                  value="auto"
+                  checked={(ai.runner ?? 'auto') === 'auto'}
+                  disabled={aiBusy}
+                  onchange={() => void saveAi({ runner: 'auto' })}
+                />
+                <span>Automático (Windows primero; si no, WSL)</span>
+              </label>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="ai-runner"
+                  value="native"
+                  checked={ai.runner === 'native'}
+                  disabled={aiBusy}
+                  onchange={() => void saveAi({ runner: 'native' })}
+                />
+                <span>Windows</span>
+              </label>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="ai-runner"
+                  value="wsl"
+                  checked={ai.runner === 'wsl'}
+                  disabled={aiBusy}
+                  onchange={() => void saveAi({ runner: 'wsl' })}
+                />
+                <span>WSL (Linux dentro de Windows)</span>
+              </label>
+            </fieldset>
+
+            {#if ai.runner !== 'native'}
+              <div class="field">
+                <label for="ai-wsl-distro">Distro de WSL</label>
+                {#if (ai.wsl_distros ?? []).length > 0}
+                  <select
+                    id="ai-wsl-distro"
+                    name="ai-wsl-distro"
+                    class="select"
+                    value={ai.wsl_distro ?? ''}
+                    disabled={aiBusy}
+                    onchange={saveWslDistro}
+                  >
+                    <option value="">Elige una distro…</option>
+                    {#each distroOptions as distro (distro)}
+                      <option value={distro}>{distro}</option>
+                    {/each}
+                  </select>
+                {:else}
+                  <input
+                    id="ai-wsl-distro"
+                    name="ai-wsl-distro"
+                    class="input"
+                    type="text"
+                    maxlength="64"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    autocomplete="off"
+                    placeholder="p. ej. Debian"
+                    value={ai.wsl_distro ?? ''}
+                    disabled={aiBusy}
+                    aria-describedby="ai-wsl-help"
+                    onchange={saveWslDistro}
+                  />
+                {/if}
+                <p id="ai-wsl-help" class="muted">
+                  {#if (ai.wsl_distros ?? []).length > 0}
+                    La lista sale de <code>wsl.exe -l -q</code>. Pulsa «Comprobar» para actualizarla.
+                  {:else}
+                    Aún no hay lista de distros. Escribe la que uses o pulsa «Comprobar».
+                  {/if}
+                </p>
+              </div>
+            {/if}
+          </div>
+        {/if}
+
+        <p class="muted ai-what">
+          <strong>Qué se envía:</strong> el título, el canal, el artista, hasta 15 etiquetas y la propuesta de
+          las reglas de cada pista o archivo. Si la casilla de ejemplo está marcada, también hasta 10
+          nombres finales de tu biblioteca. <strong>Qué no se envía:</strong> rutas, ids, enlaces, la
+          descripción de YouTube, tus cookies ni tu configuración.
+        </p>
+
+        <p class="safety">
+          <Icon name="warn" size={16} />
+          <span>Gasta la cuota de tu suscripción: cada tanda consume tu plan de Claude Code o GitHub Copilot. MD-Time no paga ni guarda claves.</span>
+        </p>
+      {/if}
+    </section>
   </div>
 
   {#if isDesktop}
@@ -907,10 +1279,11 @@
     color: var(--danger);
   }
 
-  /* Escritorio: cada columna (cookies, carpetas) tiene su propio scroll; la versión
+  /* Escritorio: cada columna (cookies, carpetas, IA) tiene su propio scroll; la versión
      queda fija debajo. */
   @media (min-width: 1181px) {
     .settings-grid {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
       grid-template-rows: minmax(0, 1fr);
       align-items: stretch;
     }
@@ -925,5 +1298,93 @@
     .settings-block > :global(*) {
       flex: none;
     }
+  }
+
+  /* -- Sugerencias con IA ---------------------------------------------------------------- */
+
+  @media (min-width: 62rem) and (max-width: 1180px) {
+    .ai-block {
+      grid-column: 1 / -1;
+    }
+  }
+
+  .ai-group {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+  }
+
+  .ai-group > legend {
+    padding: 0;
+    margin-bottom: 0.25rem;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--text-muted);
+  }
+
+  .ai-provider {
+    display: grid;
+    gap: 0.1rem;
+    min-width: 0;
+    padding: 0.45rem 0.6rem;
+    border: 2px solid var(--line-soft);
+    background: var(--panel-strong);
+  }
+
+  .ai-provider:has(input:checked) {
+    border-color: var(--accent);
+  }
+
+  .ai-provider.is-disabled {
+    opacity: 0.65;
+  }
+
+  .ai-provider .check {
+    align-items: center;
+    font-weight: 700;
+    color: var(--text);
+  }
+
+  .ai-provider .check input {
+    margin-top: 0;
+  }
+
+  .ai-provider-state {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    padding-left: 1.55rem;
+    font-size: var(--fs-xs);
+  }
+
+  .ai-provider-state .badge {
+    white-space: normal;
+  }
+
+  .ai-block .field,
+  .ai-block .select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .ai-windows {
+    display: grid;
+    gap: 0.75rem;
+    padding-top: 0.5rem;
+    border-top: 2px solid var(--line-soft);
+  }
+
+  .ai-examples,
+  .ai-what {
+    font-size: var(--fs-sm);
+  }
+
+  .ai-examples .muted {
+    margin-top: 0.25rem;
+    padding-left: 1.55rem;
   }
 </style>

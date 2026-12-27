@@ -85,6 +85,11 @@ class Renamer:
         self._asked: set[str] = set()  # ids que el usuario mandó identificar
         self.lock = threading.Lock()
 
+    def known_stems(self, idents: list[str]) -> list[tuple[str, str]]:
+        """``(id, nombre sin extensión)`` de los archivos ya analizados. Solo lectura."""
+        seen = self._seen
+        return [(i, identify.stem_of(seen[i][0])) for i in dict.fromkeys(idents) if i in seen]
+
     def stems(self, idents: list[str]) -> list[str]:
         """Nombres sin extensión de archivos ya analizados; se recuerdan como pedidos."""
         seen = self._seen
