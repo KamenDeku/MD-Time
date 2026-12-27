@@ -102,11 +102,25 @@ test.describe('Sugerencias con IA en Biblioteca y Nombres', () => {
     const failId = `IA-FALLA-${u}`;
     await apiDownload(page, [okId, failId]);
     // Las reglas solo proponen nombre si conocen el origen del canal: no depender de otra prueba.
+    // El servidor es de toda la suite: se devuelven las reglas como estaban al terminar.
+    const { rules: savedRules } = await (await page.request.get('/api/rules')).json();
     const remembered = await page.request.post('/api/rules/channels', {
       headers: { Origin: origin() },
       data: { origin: 'KR W', channel: 'Canal de prueba', channel_url: null },
     });
     expect(remembered.status()).toBe(200);
+    try {
+      await libraryAiFlow(page, okId, failId, u);
+    } finally {
+      const restored = await page.request.put('/api/rules', {
+        headers: { Origin: origin() },
+        data: savedRules,
+      });
+      expect(restored.status()).toBe(200);
+    }
+  });
+
+  async function libraryAiFlow(page: Page, okId: string, failId: string, u: string): Promise<void> {
     await openLibrary(page);
     await page.getByLabel('Buscar en la biblioteca').fill(u);
 
@@ -147,7 +161,7 @@ test.describe('Sugerencias con IA en Biblioteca y Nombres', () => {
     await openLibrary(page);
     await expect(page.locator('li.track').filter({ hasText: `Pista ${okId}` })).toBeVisible();
     await expect(banner).toHaveCount(0);
-  });
+  }
 
   test('Biblioteca: con la IA apagada no aparece «Sugerir con IA»', async ({ page }) => {
     const id = `OK-${uniqueId()}`;
