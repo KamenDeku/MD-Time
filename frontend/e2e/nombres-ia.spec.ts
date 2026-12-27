@@ -101,6 +101,12 @@ test.describe('Sugerencias con IA en Biblioteca y Nombres', () => {
     const okId = `OK-${u}`;
     const failId = `IA-FALLA-${u}`;
     await apiDownload(page, [okId, failId]);
+    // Las reglas solo proponen nombre si conocen el origen del canal: no depender de otra prueba.
+    const remembered = await page.request.post('/api/rules/channels', {
+      headers: { Origin: origin() },
+      data: { origin: 'KR W', channel: 'Canal de prueba', channel_url: null },
+    });
+    expect(remembered.status()).toBe(200);
     await openLibrary(page);
     await page.getByLabel('Buscar en la biblioteca').fill(u);
 
@@ -134,6 +140,13 @@ test.describe('Sugerencias con IA en Biblioteca y Nombres', () => {
     await expect(okInput).not.toHaveClass(/\binput-ai\b/);
     expect(await okInput.getAttribute('aria-describedby')).toBeNull();
     await expect(page.getByText('IA · GitHub Copilot CLI', { exact: true })).toHaveCount(0);
+
+    // El aviso de la tanda terminada es de esta visita: al volver a abrir no se queda puesto.
+    const banner = page.getByRole('group', { name: 'Sugerencias con IA' });
+    await expect(banner).toContainText('Sugerencias con IA terminadas');
+    await openLibrary(page);
+    await expect(page.locator('li.track').filter({ hasText: `Pista ${okId}` })).toBeVisible();
+    await expect(banner).toHaveCount(0);
   });
 
   test('Biblioteca: con la IA apagada no aparece «Sugerir con IA»', async ({ page }) => {

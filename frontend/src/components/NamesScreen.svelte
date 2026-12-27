@@ -67,7 +67,9 @@
   let ai = $state<AiSettings | null>(null);
   let aiNames = $state<Record<string, { name: string; provider: string }>>({});
   let aiFailed = $state<Record<string, boolean>>({});
-  let aiTrackedOp: string | null = null;
+  // Operación de IA que sigue esta pantalla (la lanzó aquí o la vio en marcha). Es estado porque
+  // decide el aviso: una tanda terminada de otra sesión no debe quedarse puesta para siempre.
+  let aiTrackedOp = $state<string | null>(null);
   let aiSeen = new Set<string>();
   let aiOn = $derived(Boolean(ai?.enabled));
   let aiRunning = $derived(queue.aiNames?.status === 'running');
@@ -608,7 +610,7 @@
     </div>
   {/if}
 
-  {#if queue.aiNames && queue.aiNames.status !== 'idle'}
+  {#if queue.aiNames && (queue.aiNames.status === 'running' || (queue.aiNames.status !== 'idle' && queue.aiNames.operation_id === aiTrackedOp))}
     {@const state = queue.aiNames}
     <div
       class={`banner ${state.status === 'running' ? 'banner-running' : state.status === 'done' ? 'banner-ok' : 'banner-warn'}`}

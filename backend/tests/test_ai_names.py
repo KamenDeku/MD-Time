@@ -53,7 +53,12 @@ else:
 
 @pytest.fixture
 def fake(tmp_path, monkeypatch):
-    """Ejecutable falso; devuelve (ruta, set_mode, capture)."""
+    """Ejecutable falso; devuelve (ruta, set_mode, capture).
+
+    Es un script con ``#!`` (y el WSL falso ejecuta ``/bin/sh``): solo corre en POSIX. En Windows
+    ``run_cli`` solo lanza ``.exe`` a propósito, así que estas pruebas se saltan allí."""
+    if os.name == "nt":
+        pytest.skip("CLI falso con #!: solo POSIX")
     exe = tmp_path / "fakecli"
     exe.write_text(FAKE_SCRIPT.format(python=sys.executable))
     exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
@@ -175,6 +180,7 @@ def test_codigo_distinto_de_cero_y_sin_sesion(fake):
 
 
 def test_cli_no_instalado(monkeypatch):
+    monkeypatch.setattr(ai_names, "_is_windows", lambda: False)  # camino nativo (en Windows iría a WSL)
     monkeypatch.setattr(ai_names.CliProvider, "executable", lambda self: None)
     p = ai_names.ClaudeProvider()
     assert p.suggest(sample_items(2), Style("t"), time.monotonic() + 5)[0].error == "not_found"
@@ -431,6 +437,27 @@ def test_wsl_script_real_en_sh_lc(fake, tmp_path):
     assert r.stdout.strip() == b"1"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="ejecuta /bin/sh de Linux")
+def test_wsl_script_encuentra_clis_de_nvm(tmp_path):
+    """``sh -l`` no carga nvm: el script busca el CLI en las carpetas de nvm y antepone esa carpeta."""
+    import subprocess
+
+    bin_dir = tmp_path / ".nvm" / "versions" / "node" / "v99.0.0" / "bin"
+    bin_dir.mkdir(parents=True)
+    cli = bin_dir / "cli-de-nvm-xyz"
+    cli.write_text("#!/bin/sh\necho \"ok $PATH\"\n")
+    cli.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    r = subprocess.run(["/bin/sh", "-c", ai_names.WSL_SCRIPT, "md-time", "cli-de-nvm-xyz"],
+                       capture_output=True, timeout=30, env=env)
+    assert r.returncode == 0 and r.stdout.startswith(f"ok {bin_dir}:".encode())
+    cli.unlink()
+    r = subprocess.run(["/bin/sh", "-c", ai_names.WSL_SCRIPT, "md-time", "cli-de-nvm-xyz"],
+                       capture_output=True, timeout=30, env=env)
+    assert r.returncode == 98
+
+
+@pytest.mark.skipif(os.name == "nt", reason="ejecuta /bin/sh y timeout de Linux")
 def test_wsl_script_corta_con_timeout_de_linux(tmp_path):
     import subprocess
 
@@ -491,6 +518,7 @@ def test_runner_auto_nativo_o_wsl(wsl, monkeypatch):
 
 
 def test_en_linux_el_runner_se_ignora(monkeypatch):
+    monkeypatch.setattr(ai_names, "_is_windows", lambda: False)
     assert ai_names.ClaudeProvider(runner="wsl", wsl_distro="Debian").mode() == "native"
 
 

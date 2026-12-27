@@ -390,6 +390,13 @@ WSL_SCRIPT = (
     "d=$(mktemp -d) || exit 97\n"
     "trap 'rm -rf \"$d\"' EXIT\n"
     'cd "$d" || exit 97\n'
+    # CLIs de npm instalados con nvm, volta o un prefijo propio: ``sh -l`` no carga nvm (necesita bash).
+    # Se antepone la primera carpeta que tenga el CLI; su ``node`` va al lado y lo usa el ``#!``.
+    'if ! command -v "$1" >/dev/null 2>&1; then\n'
+    '  for b in "$HOME"/.nvm/versions/node/*/bin "$HOME/.volta/bin" "$HOME/.npm-global/bin"; do\n'
+    '    if [ -x "$b/$1" ]; then PATH="$b:$PATH"; export PATH; break; fi\n'
+    "  done\n"
+    "fi\n"
     'command -v "$1" >/dev/null 2>&1 || exit 98\n'
     "CLAUDE_CODE_DISABLE_CLAUDE_MDS=1; export CLAUDE_CODE_DISABLE_CLAUDE_MDS\n"
     'timeout -k 5 85 "$@"\n'

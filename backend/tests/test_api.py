@@ -393,8 +393,9 @@ def _wait_ai(client, status="done"):
     raise AssertionError(body)
 
 
-def test_ai_apagada_por_omision_y_409(ai):
+def test_ai_apagada_por_omision_y_409(ai, monkeypatch):
     client, state = ai
+    monkeypatch.setattr(_ai, "_is_windows", lambda: False)  # sin campos de WSL fuera de Windows
     body = client.get("/api/ai").json()
     assert body["enabled"] is False and body["warning"] is None and "wsl_distros" not in body
     assert [p["id"] for p in body["providers"]] == ["claude", "copilot"]
@@ -514,6 +515,7 @@ def test_ai_exige_origin_propio(ai):
 
 def test_get_ai_en_windows_trae_runner_y_distros_sin_llamar_a_wsl(ai, monkeypatch):
     client, _ = ai
+    monkeypatch.setattr(_ai, "_is_windows", lambda: False)
     assert {"runner", "wsl_distro", "wsl_distros"}.isdisjoint(client.get("/api/ai").json())
     monkeypatch.setattr(_ai, "_is_windows", lambda: True)
     monkeypatch.setattr(_ai, "_distros_cache", ["Debian"])

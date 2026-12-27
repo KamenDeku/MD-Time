@@ -164,12 +164,20 @@ es `wsl.exe` y el CLI corre en Linux.
   d=$(mktemp -d) || exit 97
   trap 'rm -rf "$d"' EXIT
   cd "$d" || exit 97
+  if ! command -v "$1" >/dev/null 2>&1; then
+    for b in "$HOME"/.nvm/versions/node/*/bin "$HOME/.volta/bin" "$HOME/.npm-global/bin"; do
+      if [ -x "$b/$1" ]; then PATH="$b:$PATH"; export PATH; break; fi
+    done
+  fi
   command -v "$1" >/dev/null 2>&1 || exit 98
+  CLAUDE_CODE_DISABLE_CLAUDE_MDS=1; export CLAUDE_CODE_DISABLE_CLAUDE_MDS
   timeout -k 5 85 "$@"
   ```
 
-  - `sh -l` carga el perfil del usuario, para que el `PATH` incluya donde se instaló el CLI
-    (`~/.local/bin`, `nvm`…).
+  - `sh -l` carga el perfil del usuario (`~/.profile`), que añade `~/.local/bin` al `PATH`. No
+    carga nvm: nvm se inicia desde `~/.bashrc`, que no se lee sin terminal, y `nvm.sh` no funciona
+    en `dash`. Por eso, si el CLI no aparece, se busca en las carpetas de nvm, volta y
+    `~/.npm-global` y se antepone la primera que lo tenga (su `node` está al lado).
   - Los argumentos (`cli`, banderas, `--model <m>`) llegan como `"$@"` posicionales, sin
     interpolar; el modelo ya está validado con su expresión regular.
   - La **carpeta de trabajo vacía es de Linux** (`mktemp -d` dentro de la distro) y se borra al
